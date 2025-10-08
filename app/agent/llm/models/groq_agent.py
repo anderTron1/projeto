@@ -11,7 +11,7 @@ class GroqAgent(LLMBase):
 
     def __init__(self):
         self.client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-        self.model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        self.model = os.getenv("GROQ_MODEL", "meta-llama/llama-prompt-guard-2-86")
 
     def _completar(self, messages: list[dict]) -> str:
         try:

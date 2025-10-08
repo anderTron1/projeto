@@ -405,7 +405,6 @@ Implementa a máquina de estados do fluxo conversacional. Funções principais:
 | `_gerar_plano(session)` | Monta o prompt com contexto RAG e chama o LLM |
 
 ### `app/agent/rag/retriever.py` — Recuperador RAG
-
 | Função | Descrição |
 |---|---|
 | `recuperar_conteudo(bimestre, materia, query_extra, top_k)` | Retorna os *top-k* trechos curriculares mais relevantes |

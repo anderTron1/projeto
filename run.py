@@ -71,7 +71,7 @@ def webhook():
     return jsonify({"status": "processando"}), 200
 
 
-def remove_pdf_file(caminho_ou_url, time_remove_file=10):
+def remove_pdf_file(caminho_ou_url, time_remove_file=120):
     """Extrai o nome do arquivo e remove da pasta static/pdfs após delay seguro."""
     nome_arquivo = os.path.basename(caminho_ou_url)
 
@@ -120,4 +120,4 @@ def api_chat_reset():
 
 
 if __name__ == "__main__":
-    app.run(port=5050, debug=True, use_reloader=False)
+    app.run(host='0.0.0.0',port=8080, debug=True)#, use_reloader=False)

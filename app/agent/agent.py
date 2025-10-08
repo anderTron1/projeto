@@ -8,6 +8,7 @@ Fluxo:
 """
 import os
 import re
+import threading
 import pandas as pd
 import unidecode
 from dotenv import load_dotenv
@@ -29,6 +30,19 @@ _df_notas: pd.DataFrame = pd.read_csv(NOTAS_CSV, encoding="utf-8")
 
 # Sessões por usuário: phone → dict de estado
 SESSIONS: dict[str, dict] = {}
+
+# Um lock por usuário: mensagens do mesmo número são processadas uma de cada vez;
+# usuários diferentes continuam em paralelo.
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+# Texto devolvido pelos agentes LLM (gemini/groq/openai) quando a API falha
+ERRO_LLM = "Desculpe, ocorreu um erro ao gerar o plano de aula."
+MSG_FALHA_LLM = (
+    "Não consegui gerar o plano agora (o serviço de IA não respondeu).\n\n"
+    "Aguarde alguns segundos e envie *{opcao}* para tentar novamente."
+)
+MSG_OCUPADO = "Ainda estou gerando o plano anterior. Aguarde, ele chegará em instantes."
 
 
 # ── Helpers de normalização ────────────────────────────────────────────────────
@@ -216,10 +230,11 @@ def _gerar_plano(session: dict) -> str:
         else "\n(Sem conteúdo curricular cadastrado para essa disciplina.)"
     )
 
+    # Privacidade (LGPD): o nome do aluno não é enviado ao provedor de LLM;
+    # ele só aparece no PDF, gerado localmente.
     prompt = f"""Você é um professor e tutor educacional que auxilia docentes \
 a organizar planos personalizados de aprendizagem.
 
-Aluno: {aluno}
 Disciplina: {disciplina}
 Bimestre: {bimestre}º
 Nota atual: {nota:.1f}
@@ -239,11 +254,14 @@ REGRAS:
 - Não inclua estratégias de ensino, avaliação ou atividades de sala
 - Não mencione professor ou escola
 - Se houver conteúdo curricular disponível, não invente tópicos fora dele
-- Escreva exclusivamente para o aluno
+- Escreva exclusivamente para o aluno, tratando-o por "você", sem usar nome
 """
 
     session["historico"].append({"role": "user", "content": prompt})
     resposta = llm.gerar_texto_com_historico(session["historico"])
+    if not resposta or resposta.strip() == ERRO_LLM:
+        session["historico"].pop()  # descarta a tentativa para permitir repetir
+        return None
     session["historico"].append({"role": "assistant", "content": resposta})
     return resposta
 
@@ -261,8 +279,12 @@ def _apresentar_bimestres_dificuldade(session: dict) -> tuple[str, str | None]:
         session["bimestre"] = bim
         session["nota"] = nota
         plano = _gerar_plano(session)
+        if plano is None:
+            # Único bimestre já selecionado: "1" no menu de bimestres repete a geração
+            session["etapa"] = "confirmando_bimestre_plano"
+            return MSG_FALHA_LLM.format(opcao="1"), None
         plano, videos = _inserir_links_youtube(plano, session["disciplina"], bim)
-        pdf_path = gerar_pdf(plano)
+        pdf_path = gerar_pdf(plano, aluno=session["aluno"])
         session["etapa"] = "apos_plano"
         return (
             f"Plano gerado para *{session['aluno']}* — "
@@ -313,6 +335,22 @@ def _processar_aluno_encontrado(row: pd.Series, session: dict) -> tuple[str, str
 
 # ── Agente principal ───────────────────────────────────────────────────────────
 def chat_agent_response(msg: str, phone: str = "default") -> tuple[str, str | None]:
+    """
+    Ponto de entrada thread-safe. Se o mesmo usuário enviar outra mensagem
+    enquanto a anterior ainda é processada (ex.: geração do plano), ela é
+    ignorada com um aviso, evitando planos/PDFs duplicados.
+    """
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(phone, threading.Lock())
+    if not lock.acquire(blocking=False):
+        return MSG_OCUPADO, None
+    try:
+        return _processar_mensagem(msg, phone)
+    finally:
+        lock.release()
+
+
+def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
     session = _session(phone)
     etapa = session["etapa"]
     txt = msg.strip()
@@ -473,8 +511,10 @@ def chat_agent_response(msg: str, phone: str = "default") -> tuple[str, str | No
         session["bimestre"] = bim
         session["nota"] = nota
         plano = _gerar_plano(session)
+        if plano is None:
+            return MSG_FALHA_LLM.format(opcao=txt), None  # etapa mantida
         plano, videos = _inserir_links_youtube(plano, session["disciplina"], bim)
-        pdf_path = gerar_pdf(plano)
+        pdf_path = gerar_pdf(plano, aluno=session["aluno"])
         session["etapa"] = "apos_plano"
         return (
             f"Plano gerado para *{session['aluno']}* — "
