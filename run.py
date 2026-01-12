@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from dotenv import load_dotenv
+from pathlib import Path
 
 load_dotenv()
 app = Flask(__name__)
@@ -13,7 +14,7 @@ BASE_URL = os.getenv("BASE_URL")
 # Variável de controle: 
 # Se True, envia as mensagens de texto. 
 # Se False, bloqueia os textos mas mantém o envio do PDF.
-teste = False 
+teste = True 
 
 @app.after_request
 def add_header(response):
@@ -36,7 +37,6 @@ def processar_e_enviar(numero, mensagem_texto):
 
         # 3. Envia o PDF (Independente da variável teste, conforme solicitado)
         if pdf_path:
-            # Delay para garantir que o arquivo foi totalmente gravado no disco
             time.sleep(2) 
             url_publica_pdf = f"{BASE_URL}/static/pdfs/{pdf_path}"
             print(f"Enviando PDF via Z-API: {url_publica_pdf}")
@@ -46,6 +46,8 @@ def processar_e_enviar(numero, mensagem_texto):
                 phone=numero, 
                 caption="Aqui está o seu plano de aula em PDF."
             )
+
+            threading.Thread(target=remove_pdf_file, args=(url_publica_pdf,)).start()
             
     except Exception as e:
         print(f"Erro no processamento em background: {e}")
@@ -63,12 +65,30 @@ def webhook():
     if not mensagem or not numero:
         return jsonify({"status": "erro", "response": "Dados incompletos"})
 
-    # Inicia a execução em background para liberar o WhatsApp imediatamente
     thread = threading.Thread(target=processar_e_enviar, args=(numero, mensagem))
     thread.start()
 
-    # Retorna 200 OK na hora para evitar que a Z-API envie a mesma mensagem de novo
     return jsonify({"status": "processando"}), 200
+
+
+def remove_pdf_file(caminho_ou_url, time_remove_file=10):
+    """Extrai o nome do arquivo e remove da pasta static/pdfs após delay seguro."""
+    nome_arquivo = os.path.basename(caminho_ou_url)
+
+    base_path = Path(__file__).resolve().parent 
+    caminho_local = base_path / "static" / "pdfs" / nome_arquivo
+    
+    print(f"Agendando remoção de {nome_arquivo} em {time_remove_file} segundos...")
+    time.sleep(time_remove_file) 
+    
+    try:
+        if caminho_local.exists():
+            caminho_local.unlink()
+            print(f"Arquivo {nome_arquivo} removido com sucesso.")
+        else:
+            print(f"Arquivo não encontrado para remoção: {caminho_local}")
+    except Exception as e:
+        print(f"Erro ao remover arquivo: {e}")
 
 if __name__ == "__main__":
     app.run(port=5050, debug=True, use_reloader=False)

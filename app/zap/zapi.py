@@ -1,6 +1,5 @@
 import os
 import requests
-from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -8,18 +7,6 @@ load_dotenv()
 ZAPI_TOKEN = os.getenv("ZAPI_TOKEN")
 ZAPI_INSTANCE = os.getenv("ZAPI_INSTANCE")
 ZAPI_CLIENT_TOKEN = os.getenv("ZAPI_CLIENT_TOKEN")
-
-def remove_pdf_file(nome_arquivo):
-    # Obtém o caminho absoluto da pasta static/pdfs
-    base_path = Path(__file__).parent.parent.parent # Ajuste dependendo de onde está o zapi.py
-    caminho_local = base_path / "static" / "pdfs" / nome_arquivo
-    
-    try:
-        if caminho_local.exists():
-            caminho_local.unlink()
-            print(f"Arquivo {nome_arquivo} removido com sucesso.")
-    except Exception as e:
-        print(f"Erro ao remover arquivo: {e}")
 
 def enviar_whatsapp(numero, mensagem=None, url_pdf=None):
     
@@ -66,7 +53,6 @@ def send_pdf_via_url(file_url, phone, caption):
 
     try:
         response = requests.post(url_endpoint, headers=headers, json=payload)
-        remove_pdf_file(file_url)
         print(f"Z-API Resposta PDF ({response.status_code}): {response.text}")
     except Exception as e:
         print(f"Erro ao conectar com Z-API: {e}")
