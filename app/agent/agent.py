@@ -1,11 +1,9 @@
 import pandas as pd
 import os
-import json
 import re
 import unidecode
-from datetime import datetime, timedelta
+import spacy
 from dotenv import load_dotenv
-from thefuzz import fuzz, process
 
 from app.agent.plano_base import obter_plano_base
 from app.generate_pdf.generate_pdf import gerar_pdf
@@ -15,186 +13,390 @@ from app.agent.llm.factory import get_llm_agent
 # SETUP
 # =========================================================
 load_dotenv()
+
 llm = get_llm_agent()
+nlp = spacy.load("pt_core_news_sm")
 
 NOTAS_CSV = os.getenv("NOTAS_ALUNOS")
 df = pd.read_csv(NOTAS_CSV)
-df.columns = df.columns.str.strip()
 
-# Memória global da sessão
-ULTIMA_CONSULTA = {"aluno": None, "disciplina": None, "bimestre": None, "nota": None, "timestamp": None}
+# =========================================================
+# MEMÓRIA DE CONVERSA
+# =========================================================
+ULTIMA_CONSULTA = {
+    "aluno": None,
+    "disciplina": None,
+    "bimestre": None,
+    "nota": None,
+    "etapa_fluxo": None,  # Rastreia em qual etapa do fluxo estamos
+    "dados_incompletos": {}  # Armazena dados parciais
+}
+
 ULTIMAS_OPCOES = []
-TEMPO_EXPIRACAO_MINUTOS = 10 
 
 # =========================================================
-# 1. UTILITÁRIOS E SESSÃO (DEFINIDOS PRIMEIRO)
+# CONSTANTES
 # =========================================================
+STOPWORDS_NOMES = {
+    "aluna", "aluno", "professor", "professora",
+    "sr", "sra", "senhor", "senhora"
+}
 
+# =========================================================
+# UTILITÁRIOS
+# =========================================================
 def normalizar(texto):
-    if not texto or pd.isna(texto): return ""
     return unidecode.unidecode(str(texto)).strip().lower()
 
-def verificar_limpeza_sessao():
-    """Limpa a memória se o usuário ficar muito tempo sem interagir."""
-    global ULTIMA_CONSULTA, ULTIMAS_OPCOES
-    if ULTIMA_CONSULTA["timestamp"]:
-        agora = datetime.now()
-        if agora - ULTIMA_CONSULTA["timestamp"] > timedelta(minutes=TEMPO_EXPIRACAO_MINUTOS):
-            ULTIMA_CONSULTA = {"aluno": None, "disciplina": None, "bimestre": None, "nota": None, "timestamp": None}
-            ULTIMAS_OPCOES.clear()
-            print("Sessão expirada e limpa por inatividade.")
 
-def extrair_dados_com_llm(mensagem, contexto=""):
-    """O Agente identifica se é uma consulta simples ou análise (baixa, média, etc)."""
-    prompt = f"""
-    {contexto}
-    Extraia os dados da frase: "{mensagem}"
-    Não gere resposta grandes e não fuja do que você foi solicitado. lembre-se que vc vai apenas auxiliar nessa parte de extração de dados apenas.
-    Responda APENAS um JSON:
-    {{
-        "aluno": "nome ou null",
-        "bimestre": número (1, 2, 3, 4) ou null,
-        "disciplina": "matéria ou null",
-        "intencao": "nota_especifica", "nota_baixa", "nota_alta", "media", "situacao" ou "conversa"
-    }}
-    """
-    try:
-        resposta = llm.gerar_texto(prompt)
-        json_str = re.sub(r'```json|```', '', resposta).strip()
-        return json.loads(json_str)
-    except:
-        return None
+def limpar_nome_extraido(nome):
+    partes = nome.split()
+    partes_limpas = [
+        p for p in partes
+        if normalizar(p) not in STOPWORDS_NOMES
+    ]
+    return " ".join(partes_limpas)
+
+
+def extrair_nome_spacy(texto):
+    doc = nlp(texto)
+    for ent in doc.ents:
+        if ent.label_ == "PER":
+            nome = limpar_nome_extraido(ent.text)
+            if nome:
+                return nome
+    return None
+
+
+def extrair_disciplina(texto):
+    match = re.search(
+        r"(?:mat[eé]ria|de|em)\s+([\wáéíóúç\s]+?)(?:no|na|em|$)",
+        texto,
+        re.IGNORECASE
+    )
+    return match.group(1).strip() if match else None
+
+
+def extrair_bimestre(texto):
+    match = re.search(r"(\d)[º°]?\s*bimestre", texto, re.IGNORECASE)
+    return int(match.group(1)) if match else None
 
 # =========================================================
-# 2. LÓGICA DE ANÁLISE DE DADOS
+# FUNÇÕES AUXILIARES PARA CONFIRMAÇOES
 # =========================================================
+def obter_disciplinas_unicas():
+    """Retorna lista de disciplinas únicas no dataset"""
+    return sorted(df["disciplina"].unique().tolist())
 
-def realizar_analise_dados(aluno_row, intencao):
-    """Calcula médias, identifica notas extremas e situação acadêmica."""
-    notas = {
-        1: pd.to_numeric(aluno_row.get('nota_1bim'), errors='coerce'),
-        2: pd.to_numeric(aluno_row.get('nota_2bim'), errors='coerce'),
-        3: pd.to_numeric(aluno_row.get('nota_3bim'), errors='coerce'),
-        4: pd.to_numeric(aluno_row.get('nota_4bim'), errors='coerce')
-    }
-    notas_validas = {k: v for k, v in notas.items() if not pd.isna(v)}
+def obter_alunos_com_notas_baixas(limite=6.0):
+    """Retorna alunos com média abaixo do limite"""
+    df_copy = df.copy()
+    for i in range(1, 5):
+        df_copy[f"nota_{i}bim"] = pd.to_numeric(df_copy[f"nota_{i}bim"], errors='coerce')
     
-    if not notas_validas:
-        return "Ainda não há notas lançadas para este registro.", None, None
+    df_copy['media'] = df_copy[['nota_1bim', 'nota_2bim', 'nota_3bim', 'nota_4bim']].mean(axis=1)
+    baixas = df_copy[df_copy['media'] < limite][['aluno', 'disciplina', 'media']].drop_duplicates()
+    return baixas
 
-    if intencao == "nota_baixa":
-        bim = min(notas_validas, key=notas_validas.get)
-        valor = notas_validas[bim]
-        msg = f"A nota mais baixa de *{aluno_row['aluno']}* foi **{valor}** ({bim}º bim)."
-    elif intencao == "nota_alta":
-        bim = max(notas_validas, key=notas_validas.get)
-        valor = notas_validas[bim]
-        msg = f"A maior nota de *{aluno_row['aluno']}* foi **{valor}** ({bim}º bim)."
-    elif intencao == "media":
-        valor = sum(notas_validas.values()) / len(notas_validas)
-        msg = f"A média de *{aluno_row['aluno']}* em *{aluno_row['disciplina']}* é **{valor:.1f}**."
-        bim = max(notas_validas.keys())
-    elif intencao == "situacao":
-        media = sum(notas_validas.values()) / len(notas_validas)
-        status = "Aprovado(a)" if media >= 6.0 else "em Recuperação"
-        msg = f"Situação de *{aluno_row['aluno']}*: **{status}** (Média: {media:.1f})."
-        bim, valor = max(notas_validas.items())
-    else:
-        bim, valor = max(notas_validas.items())
-        msg = f"Nota atual: {valor} ({bim}º bim)."
+def obter_alunos_por_turma(turma):
+    """Retorna alunos de uma turma específica"""
+    # Assumindo que há coluna de turma ou pode ser extraída
+    return df[df['aluno'].str.contains(turma, case=False, na=False)].drop_duplicates('aluno')
 
-    return msg, bim, valor
+def pedir_confirmacao_disciplina():
+    """Retorna menu para escolher disciplina"""
+    disciplinas = obter_disciplinas_unicas()
+    resposta = "*Qual disciplina você deseja consultar?*\n\n"
+    for idx, disc in enumerate(disciplinas, 1):
+        resposta += f"{idx} - {disc}\n"
+    return resposta, disciplinas
+
+def pedir_confirmacao_bimestre():
+    """Retorna menu para escolher bimestre"""
+    resposta = "*Qual bimestre?*\n\n"
+    resposta += "1 - 1º Bimestre\n"
+    resposta += "2 - 2º Bimestre\n"
+    resposta += "3 - 3º Bimestre\n"
+    resposta += "4 - 4º Bimestre\n"
+    return resposta
 
 # =========================================================
-# 3. CONSULTA DE NOTAS
+# CONSULTA DE NOTAS (ROBUSTA)
 # =========================================================
-
-def consultar_notas(aluno_nome, disciplina=None, bimestre=1, intencao="nota_especifica"):
+def consultar_notas(aluno_nome, disciplina=None, bimestre=None):
     df["aluno_norm"] = df["aluno"].apply(normalizar)
     df["disciplina_norm"] = df["disciplina"].apply(normalizar)
-    
-    lista_nomes = df["aluno"].unique().tolist()
-    resultados = process.extract(aluno_nome, lista_nomes, scorer=fuzz.token_set_ratio, limit=5)
-    nomes_validos = [res[0] for res in resultados if res[1] > 70]
-    
-    if not nomes_validos:
-        return f"Não encontrei ninguém chamado *{aluno_nome}*.", None
 
-    candidatos = df[df["aluno"].isin(nomes_validos)].copy()
+    partes_nome = normalizar(aluno_nome).split()
+
+    candidatos = df.copy()
+    for parte in partes_nome:
+        candidatos = candidatos[candidatos["aluno_norm"].str.contains(parte)]
+
     if disciplina:
-        candidatos = candidatos[candidatos["disciplina_norm"].str.contains(normalizar(disciplina))]
+        candidatos = candidatos[
+            candidatos["disciplina_norm"].str.contains(normalizar(disciplina))
+        ]
 
     if candidatos.empty:
-        return f"Não encontrei a disciplina *{disciplina}* para este aluno.", None
+        return f"Nenhum aluno encontrado com o nome *{aluno_nome}*.", None
 
-    # Caso precise de seleção
-    if len(candidatos) > 1 or resultados[0][1] < 95:
-        resposta = "Encontrei esses alunos, qual deles você deseja?\n\n"
-        opcoes = []
-        for idx, row in enumerate(candidatos.itertuples(), start=1):
-            opcoes.append(row)
-            resposta += f"{idx} - {row.aluno} | {row.disciplina}\n"
-        return resposta, opcoes
+    # 🔹 UM ÚNICO ALUNO
+    if len(candidatos) == 1:
+        row = candidatos.iloc[0]
+        nota = row.get(f"nota_{bimestre}bim", "Não lançada")
 
-    # Resultado Único - Processa a Intenção
-    row = candidatos.iloc[0]
+        ULTIMA_CONSULTA.update({
+            "aluno": row["aluno"],
+            "disciplina": row["disciplina"],
+            "bimestre": bimestre,
+            "nota": nota
+        })
+
+        menu = (
+            "\n\n*O que deseja fazer agora?*\n"
+            "1️ - Fazer outra consulta\n"
+            "2️ - Gerar plano de aula para este aluno"
+        )
+
+        return (
+            f"A nota do aluno *{row['aluno']}* em *{row['disciplina']}* "
+            f"no {bimestre}º bimestre é: *{nota}*{menu}",
+            None
+        )
+
+    # 🔹 MAIS DE UM ALUNO
+    resposta = (
+        f"Existem *{len(candidatos)} alunos* com o nome *{aluno_nome}* "
+        f"em *{disciplina}* no *{bimestre}º bimestre*.\n\n"
+        "*Escolha qual aluno deseja prosseguir:*\n"
+    )
+
+    opcoes = []
+    for idx, row in enumerate(candidatos.itertuples(), start=1):
+        nota = getattr(row, f"nota_{bimestre}bim", "Não lançada")
+        resposta += f"{idx} - {row.aluno} | Nota: {nota}\n"
+        opcoes.append(row)
+
+    return resposta, opcoes
+
+# =========================================================
+# PLANO DE AULA
+# =========================================================
+def gerar_plano_personalizado(aluno, materia, bimestre, nota, plano_base):
+    # O segredo está em pedir para ele PESQUISAR e VERIFICAR os links
+    prompt = f"""
+    Você é um professor e tutor educacional que auxilia docentes a organizar planos personalizados de aprendizagem.
+
+    Seu papel é analisar o conteúdo curricular e identificar:
+    1) O que o aluno deve aprender
+    2) O que o aluno precisa saber antes para conseguir aprender esse conteúdo
+
+    Aluno: {aluno}
+    Disciplina: {materia}
+    Bimestre: {bimestre}º
+    Nota atual: {nota}
+
+    O conteúdo curricular disponível é exclusivamente este:
+    {plano_base}
+
+    Gere um PLANO DE ESTUDO para o aluno contendo quatro seções:
+
+    1. OBJETIVOS DE APRENDIZAGEM  
+    2. CONTEÚDOS QUE O ALUNO DEVE ESTUDAR  
+    3. TÓPICOS DE VÍDEO-AULAS PARA PESQUISA  
+    4. MAPA DE PRÉ-REQUISITOS DE APRENDIZAGEM  
+
+    O MAPA DE PRÉ-REQUISITOS deve explicar:
+    - Quais conhecimentos o aluno precisa dominar antes de conseguir aprender os conteúdos acima
+    - Esses pré-requisitos devem ser inferidos a partir do próprio plano_base
+
+    REGRAS OBRIGATÓRIAS:
+    - Não inclua estratégias de ensino
+    - Não inclua avaliação
+    - Não inclua atividades de sala
+    - Não mencione professor ou escola
+    - Não invente conteúdos fora do plano_base
+    - Os pré-requisitos devem estar logicamente ligados aos conteúdos do plano_base
+
     
-    if intencao == "nota_especifica":
-        bim = bimestre or 1
-        valor = row.get(f"nota_{bim}bim")
-        nota_final = "Não lançada" if pd.isna(valor) else valor
-        msg = f"A nota de *{row['aluno']}* em *{row['disciplina']}* ({bim}º bim) é: *{nota_final}*"
-    else:
-        msg, bim, valor = realizar_analise_dados(row, intencao)
-        nota_final = valor
-
-    ULTIMA_CONSULTA.update({
-        "aluno": row["aluno"], "disciplina": row["disciplina"],
-        "bimestre": bim, "nota": nota_final, "timestamp": datetime.now()
-    })
-
-    return f"{msg}\n\n1️ - Nova consulta\n2️ - Gerar plano de aula", None
+    Você deve pensar como professor, mas escrever exclusivamente para o aluno.
+    """
+    return llm.gerar_texto(prompt)
 
 # =========================================================
-# 4. AGENTE PRINCIPAL
+# AGENTE PRINCIPAL
 # =========================================================
-
 def chat_agent_response(msg):
-    global ULTIMAS_OPCOES, ULTIMA_CONSULTA
+    global ULTIMA_CONSULTA, ULTIMAS_OPCOES
     
-    # Chama a função de limpeza (agora definida acima)
-    verificar_limpeza_sessao()
-    
-    msg_clean = str(msg).strip().lower()
-    ULTIMA_CONSULTA["timestamp"] = datetime.now()
+    msg_norm = normalizar(msg)
 
-    # Opção 2: Gerar Plano
-    if msg_clean == "2" or "gerar plano" in msg_clean:
-        if ULTIMA_CONSULTA["aluno"] and ULTIMA_CONSULTA["nota"]:
-            plano_base = obter_plano_base(ULTIMA_CONSULTA["bimestre"], ULTIMA_CONSULTA["disciplina"])
-            prompt_plano = f"Crie um plano de estudo para {ULTIMA_CONSULTA['aluno']} em {ULTIMA_CONSULTA['disciplina']}. Nota: {ULTIMA_CONSULTA['nota']}."
-            texto_plano = llm.gerar_texto(prompt_plano)
-            return f" Plano gerado!", gerar_pdf(texto_plano)
-        return "Consulte um aluno primeiro.", None
+    # =============================================
+    # 1. ESCOLHA DO ALUNO (SELEÇÃO DE LISTA)
+    # =============================================
+    if msg.isdigit() and ULTIMAS_OPCOES:
+        idx = int(msg) - 1
 
-    # Seleção de lista
-    if msg_clean.isdigit() and ULTIMAS_OPCOES:
-        idx = int(msg_clean) - 1
-        if 0 <= idx < len(ULTIMAS_OPCOES):
-            aluno = ULTIMAS_OPCOES[idx]
-            return consultar_notas(aluno.aluno, aluno.disciplina, ULTIMA_CONSULTA.get("bimestre") or 1)
+        if idx < 0 or idx >= len(ULTIMAS_OPCOES):
+            return "Opção inválida. Escolha um número da lista.", None
 
-    # Contexto e Inteligência
-    contexto = f"Estamos falando de {ULTIMA_CONSULTA['aluno']} em {ULTIMA_CONSULTA['disciplina']}." if ULTIMA_CONSULTA["aluno"] else ""
-    dados = extrair_dados_com_llm(msg, contexto)
+        aluno = ULTIMAS_OPCOES[idx]
+        bimestre = ULTIMA_CONSULTA["bimestre"]
 
-    if dados and dados.get("intencao") not in ["conversa", None]:
-        nome = dados.get("aluno") if dados.get("aluno") != "null" else ULTIMA_CONSULTA["aluno"]
-        disc = dados.get("disciplina") if dados.get("disciplina") != "null" else ULTIMA_CONSULTA["disciplina"]
+        nota = getattr(aluno, f"nota_{bimestre}bim", "Não lançada")
+
+        ULTIMA_CONSULTA.update({
+            "aluno": aluno.aluno,
+            "disciplina": aluno.disciplina,
+            "bimestre": bimestre,
+            "nota": nota
+        })
+
+        ULTIMAS_OPCOES.clear()
+
+        menu = (
+            "\n\n*O que deseja fazer agora?*\n"
+            "1️ - Fazer outra consulta\n"
+            "2️ - Gerar plano de aula para este aluno"
+        )
+
+        return f"Aluno *{aluno.aluno}* selecionado com sucesso.{menu}", None
+
+    # =============================================
+    # 2. CONFIRMAÇÃO DE DISCIPLINA
+    # =============================================
+    if ULTIMA_CONSULTA["etapa_fluxo"] == "confirmando_disciplina" and msg.isdigit():
+        disciplinas = obter_disciplinas_unicas()
+        idx = int(msg) - 1
         
-        if nome:
-            texto, opcoes = consultar_notas(nome, disc, dados.get("bimestre"), dados["intencao"])
-            if opcoes: ULTIMAS_OPCOES = opcoes
-            return texto, None
+        if 0 <= idx < len(disciplinas):
+            ULTIMA_CONSULTA["disciplina"] = disciplinas[idx]
+            ULTIMA_CONSULTA["etapa_fluxo"] = None
+            
+            # Agora pedir bimestre
+            resposta = pedir_confirmacao_bimestre()
+            ULTIMA_CONSULTA["etapa_fluxo"] = "confirmando_bimestre"
+            return resposta, None
+        else:
+            return "Opção inválida. Escolha novamente.", None
 
-    return llm.gerar_texto(f"{contexto}\nUsuário: {msg}"), None
+    # =============================================
+    # 3. CONFIRMAÇÃO DE BIMESTRE
+    # =============================================
+    if ULTIMA_CONSULTA["etapa_fluxo"] == "confirmando_bimestre" and msg.isdigit():
+        bim = int(msg)
+        
+        if 1 <= bim <= 4:
+            aluno_nome = ULTIMA_CONSULTA["dados_incompletos"].get("aluno")
+            disciplina = ULTIMA_CONSULTA["disciplina"]
+            
+            ULTIMA_CONSULTA["bimestre"] = bim
+            ULTIMA_CONSULTA["etapa_fluxo"] = None
+            ULTIMA_CONSULTA["dados_incompletos"] = {}
+            
+            # Agora fazer a consulta de nota
+            texto, opcoes = consultar_notas(aluno_nome, disciplina, bim)
+            
+            if opcoes:
+                ULTIMAS_OPCOES.clear()
+                ULTIMAS_OPCOES.extend(opcoes)
+            
+            return texto, None
+        else:
+            return "Bimestre inválido. Escolha entre 1 e 4.", None
+
+    # =============================================
+    # 4. CONSULTA DE NOTA (COM CONFIRMAÇÃO DINÂMICA)
+    # =============================================
+    if "nota" in msg_norm or "de" in msg_norm:
+        aluno_nome = extrair_nome_spacy(msg)
+        disciplina = extrair_disciplina(msg)
+        bimestre = extrair_bimestre(msg)
+
+        if not aluno_nome:
+            return "Não consegui identificar o nome do aluno. Pode informar novamente?", None
+
+        # Se não temos disciplina, pedir
+        if not disciplina:
+            ULTIMA_CONSULTA["dados_incompletos"]["aluno"] = aluno_nome
+            ULTIMA_CONSULTA["etapa_fluxo"] = "confirmando_disciplina"
+            resposta, disciplinas = pedir_confirmacao_disciplina()
+            return resposta, None
+
+        # Se temos disciplina mas não bimestre, pedir
+        if not bimestre:
+            ULTIMA_CONSULTA["disciplina"] = disciplina
+            ULTIMA_CONSULTA["dados_incompletos"]["aluno"] = aluno_nome
+            ULTIMA_CONSULTA["etapa_fluxo"] = "confirmando_bimestre"
+            resposta = pedir_confirmacao_bimestre()
+            return resposta, None
+
+        # Se temos tudo, fazer a consulta
+        texto, opcoes = consultar_notas(aluno_nome, disciplina, bimestre)
+
+        if opcoes:
+            ULTIMAS_OPCOES.clear()
+            ULTIMAS_OPCOES.extend(opcoes)
+            ULTIMA_CONSULTA["bimestre"] = bimestre
+
+        return texto, None
+
+    # =============================================
+    # 5. CONSULTA POR TURMA
+    # =============================================
+    if "turma" in msg_norm:
+        # TODO: Implementar busca por turma
+        return "Funcionalidade de turma em desenvolvimento.", None
+
+    # =============================================
+    # 6. ALUNOS COM NOTAS BAIXAS
+    # =============================================
+    if "nota baixa" in msg_norm or "notas baixas" in msg_norm or "recuperação" in msg_norm:
+        baixas = obter_alunos_com_notas_baixas()
+        
+        if baixas.empty:
+            return "Nenhum aluno com notas abaixo da média!", None
+        
+        resposta = "*Alunos com notas abaixo de 6.0:*\n\n"
+        for idx, row in enumerate(baixas.head(10).itertuples(), 1):
+            resposta += f"{idx} - {row[1]} em {row[2]} (Média: {row[3]:.1f})\n"
+        
+        return resposta, None
+
+    # =============================================
+    # 7. GERAR PLANO
+    # =============================================
+    if msg.strip() == "2" or "plano de aula" in msg_norm or "gerar plano" in msg_norm:
+        aluno = ULTIMA_CONSULTA["aluno"]
+
+        if not aluno:
+            return "Primeiro consulte a nota de um aluno.", None
+
+        plano_base = obter_plano_base(
+            ULTIMA_CONSULTA["bimestre"],
+            ULTIMA_CONSULTA["disciplina"]
+        )
+
+        if not plano_base:
+            return "Não encontrei o conteúdo base para essa matéria.", None
+
+        plano = gerar_plano_personalizado(
+            aluno,
+            ULTIMA_CONSULTA["disciplina"],
+            ULTIMA_CONSULTA["bimestre"],
+            ULTIMA_CONSULTA["nota"],
+            plano_base
+        )
+
+        pdf_path = gerar_pdf(plano)
+
+        return (
+            f"Plano de aula gerado para *{aluno}*. Estou enviando o PDF 📄",
+            pdf_path
+        )
+
+    # =============================================
+    # 8. CONVERSA LIVRE
+    # =============================================
+    return llm.gerar_texto(msg), None

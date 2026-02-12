@@ -14,7 +14,7 @@ BASE_URL = os.getenv("BASE_URL")
 # Variável de controle: 
 # Se True, envia as mensagens de texto. 
 # Se False, bloqueia os textos mas mantém o envio do PDF.
-teste = True 
+teste = False 
 
 @app.after_request
 def add_header(response):
