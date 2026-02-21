@@ -14,6 +14,9 @@ from app.agent.llm.factory import get_llm_agent
 # =========================================================
 load_dotenv()
 
+ESCOLHER_MODELO = True  # Set to True to allow user to choose AI model
+CHOSEN_PROVIDER = None
+
 llm = get_llm_agent()
 nlp = spacy.load("pt_core_news_sm")
 
@@ -265,14 +268,36 @@ def gerar_plano_personalizado(aluno, materia, bimestre, nota, plano_base):
 # AGENTE PRINCIPAL
 # =========================================================
 def chat_agent_response(msg):
-    global ULTIMA_CONSULTA, ULTIMAS_OPCOES
+    global ULTIMA_CONSULTA, ULTIMAS_OPCOES, llm, CHOSEN_PROVIDER
     
     msg_norm = normalizar(msg)
 
     # Inicializar fluxo se não estiver definido
     if ULTIMA_CONSULTA.get("etapa_fluxo") is None:
+        if ESCOLHER_MODELO and CHOSEN_PROVIDER is None:
+            ULTIMA_CONSULTA["etapa_fluxo"] = "escolher_modelo"
+            return "Qual modelo de IA deseja usar?\n1 - Gemini - gemini-3-flash-preview\n2 - Groq - llama-3.3-70b-versatile\n3 - OpenAI - gpt-4o-mini", None
+        else:
+            ULTIMA_CONSULTA["etapa_fluxo"] = "inicial"
+            return "Deseja consultar notas dos alunos?\n1 - Sim\n2 - Não", None
+
+    # =============================================
+    # ESCOLHER MODELO DE IA
+    # =============================================
+    if ULTIMA_CONSULTA["etapa_fluxo"] == "escolher_modelo" and msg.isdigit():
+        choice = int(msg)
+        if choice == 1:
+            CHOSEN_PROVIDER = "gemini"
+        elif choice == 2:
+            CHOSEN_PROVIDER = "groq"
+        elif choice == 3:
+            CHOSEN_PROVIDER = "openai"
+        else:
+            return "Opção inválida. Escolha 1, 2 ou 3.", None
+        
+        llm = get_llm_agent(CHOSEN_PROVIDER)
         ULTIMA_CONSULTA["etapa_fluxo"] = "inicial"
-        return "Deseja consultar notas dos alunos?\n1 - Sim\n2 - Não", None
+        return "Modelo selecionado. Deseja consultar notas dos alunos?\n1 - Sim\n2 - Não", None
 
     # =============================================
     # FLUXO CONVERSACIONAL
@@ -438,17 +463,19 @@ def chat_agent_response(msg):
             pdf_path = gerar_pdf(plano)
 
             ULTIMA_CONSULTA["etapa_fluxo"] = None
+            CHOSEN_PROVIDER = None
             return (
-                f"Plano de aula gerado para *{aluno}*. Estou enviando o PDF 📄",
+                f"Plano de aula gerado para *{aluno}*. Aguarde um momento estou enviando o PDF...",
                 pdf_path
             )
         elif msg.strip() == "2":
             ULTIMA_CONSULTA["etapa_fluxo"] = None
+            CHOSEN_PROVIDER = None
             return "Até logo!", None
         else:
             return "Deseja gerar o plano de aula ou sair?\n\n1 - Gerar plano\n2 - Sair", None
 
     # =============================================
-    # CONVERSA LIVRE (se não estiver no fluxo)
+    # CONVERSA LIVRE (se não estiver no fluxo) - NÃO PERMITIDA
     # =============================================
-    return llm.gerar_texto(msg), None
+    return "Por favor, inicie uma consulta de notas dos alunos.", None
