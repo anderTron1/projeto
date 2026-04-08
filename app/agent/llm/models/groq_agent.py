@@ -27,3 +27,4 @@ class GroqAgent(LLMBase):
         except Exception as e:
             print(f"Erro na API do Groq: {e}")
             return "Desculpe, ocorreu um erro ao gerar o plano de aula."
+    
