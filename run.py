@@ -1,5 +1,5 @@
-from flask import Flask, request, jsonify
-from app.agent.agent import chat_agent_response
+from flask import Flask, request, jsonify, render_template
+from app.agent.agent import chat_agent_response, SESSIONS
 from app.zap.zapi import enviar_whatsapp, send_pdf_via_url
 import os
 import threading
@@ -25,7 +25,7 @@ def processar_e_enviar(numero, mensagem_texto):
     global teste # Acessa a variável global definida acima
     try:
         # 1. Obtém resposta e caminho do PDF do Agente
-        resposta, pdf_path = chat_agent_response(mensagem_texto)
+        resposta, pdf_path = chat_agent_response(mensagem_texto, phone=numero)
         print(f"Resposta IA: {resposta} | PDF Gerado: {pdf_path}")
 
         # 2. Envia a resposta de TEXTO (Depende da variável teste)
@@ -89,6 +89,35 @@ def remove_pdf_file(caminho_ou_url, time_remove_file=10):
             print(f"Arquivo não encontrado para remoção: {caminho_local}")
     except Exception as e:
         print(f"Erro ao remover arquivo: {e}")
+
+# ── Interface web de teste ─────────────────────────────────────────────────────
+
+@app.route("/")
+def index():
+    return render_template("chat.html")
+
+@app.route("/api/chat", methods=["POST"])
+def api_chat():
+    try:
+        data = request.json or {}
+        mensagem   = data.get("message", "")
+        session_id = data.get("session_id", "web_default")
+
+        resposta, pdf_path = chat_agent_response(mensagem, phone=session_id)
+
+        pdf_url = f"/static/pdfs/{pdf_path}" if pdf_path else None
+        return jsonify({"response": resposta, "pdf_url": pdf_url})
+    except Exception as e:
+        print(f"Erro em /api/chat: {e}")
+        return jsonify({"response": f"Erro interno: {e}", "pdf_url": None}), 500
+
+@app.route("/api/chat/reset", methods=["POST"])
+def api_chat_reset():
+    data = request.json or {}
+    session_id = data.get("session_id", "web_default")
+    SESSIONS.pop(session_id, None)
+    return jsonify({"status": "ok"})
+
 
 if __name__ == "__main__":
     app.run(port=5050, debug=True, use_reloader=False)

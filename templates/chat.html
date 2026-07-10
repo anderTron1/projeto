@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Assistente Educacional — Teste</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #e5ddd5;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 480px;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: #fff;
+      box-shadow: 0 0 20px rgba(0,0,0,.2);
+    }
+
+    /* Header */
+    .header {
+      background: #075e54;
+      color: #fff;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .header-avatar {
+      width: 40px; height: 40px;
+      background: #128c7e;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 20px;
+    }
+    .header-info { flex: 1; }
+    .header-info h2 { font-size: 16px; font-weight: 600; }
+    .header-info span { font-size: 12px; opacity: .75; }
+
+    .btn-reset {
+      background: rgba(255,255,255,.15);
+      border: none;
+      color: #fff;
+      padding: 6px 12px;
+      border-radius: 16px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: background .2s;
+    }
+    .btn-reset:hover { background: rgba(255,255,255,.3); }
+
+    /* Mensagens */
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background: #e5ddd5;
+    }
+
+    .bubble {
+      max-width: 80%;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 14px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      position: relative;
+    }
+    .bubble.bot {
+      background: #fff;
+      align-self: flex-start;
+      border-top-left-radius: 2px;
+      box-shadow: 0 1px 2px rgba(0,0,0,.1);
+    }
+    .bubble.user {
+      background: #dcf8c6;
+      align-self: flex-end;
+      border-top-right-radius: 2px;
+      box-shadow: 0 1px 2px rgba(0,0,0,.1);
+    }
+    .bubble .time {
+      font-size: 10px;
+      color: #999;
+      text-align: right;
+      margin-top: 4px;
+    }
+    .bubble strong { font-weight: 700; }
+    .bubble em { font-style: italic; }
+
+    .pdf-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+      padding: 6px 12px;
+      background: #075e54;
+      color: #fff;
+      border-radius: 16px;
+      text-decoration: none;
+      font-size: 13px;
+    }
+    .pdf-link:hover { background: #128c7e; }
+
+    .typing {
+      align-self: flex-start;
+      background: #fff;
+      border-radius: 8px;
+      padding: 10px 14px;
+      display: none;
+      box-shadow: 0 1px 2px rgba(0,0,0,.1);
+    }
+    .typing span {
+      display: inline-block;
+      width: 8px; height: 8px;
+      background: #999;
+      border-radius: 50%;
+      animation: bounce .9s infinite;
+    }
+    .typing span:nth-child(2) { animation-delay: .15s; }
+    .typing span:nth-child(3) { animation-delay: .3s; }
+    @keyframes bounce {
+      0%,60%,100% { transform: translateY(0); }
+      30%         { transform: translateY(-6px); }
+    }
+
+    /* Input */
+    .input-area {
+      background: #f0f0f0;
+      padding: 10px 12px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      border-top: 1px solid #ddd;
+    }
+    #msg-input {
+      flex: 1;
+      border: none;
+      border-radius: 20px;
+      padding: 10px 16px;
+      font-size: 15px;
+      outline: none;
+      background: #fff;
+    }
+    .btn-send {
+      width: 44px; height: 44px;
+      border: none;
+      border-radius: 50%;
+      background: #075e54;
+      color: #fff;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 20px;
+      transition: background .2s;
+      flex-shrink: 0;
+    }
+    .btn-send:hover { background: #128c7e; }
+    .btn-send:disabled { background: #ccc; cursor: default; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div class="header-avatar">🎓</div>
+    <div class="header-info">
+      <h2>Assistente Educacional</h2>
+      <span>Interface de teste</span>
+    </div>
+    <button class="btn-reset" onclick="resetSession()">Nova sessão</button>
+  </div>
+
+  <div class="messages" id="messages">
+    <div class="typing" id="typing">
+      <span></span><span></span><span></span>
+    </div>
+  </div>
+
+  <div class="input-area">
+    <input id="msg-input" type="text" placeholder="Digite uma mensagem..." autocomplete="off" />
+    <button class="btn-send" id="btn-send" onclick="sendMessage()">&#10148;</button>
+  </div>
+</div>
+
+<script>
+  const sessionId = 'web_' + Math.random().toString(36).slice(2, 10);
+  let sending = false;
+
+  const messagesEl = document.getElementById('messages');
+  const inputEl    = document.getElementById('msg-input');
+  const typingEl   = document.getElementById('typing');
+  const btnSend    = document.getElementById('btn-send');
+
+  function now() {
+    return new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function formatText(text) {
+    if (!text) return '';
+    return String(text)
+      .replace(/\*(.*?)\*/g, '<strong>$1</strong>')
+      .replace(/_(.*?)_/g,   '<em>$1</em>');
+  }
+
+  function appendBubble(text, role, pdfPath) {
+    const div = document.createElement('div');
+    div.className = 'bubble ' + role;
+
+    const content = document.createElement('div');
+    content.innerHTML = formatText(text);
+    div.appendChild(content);
+
+    if (pdfPath) {
+      const a = document.createElement('a');
+      a.className = 'pdf-link';
+      a.href = pdfPath;
+      a.target = '_blank';
+      a.innerHTML = '📄 Baixar Plano de Aula (PDF)';
+      div.appendChild(a);
+    }
+
+    const time = document.createElement('div');
+    time.className = 'time';
+    time.textContent = now();
+    div.appendChild(time);
+
+    messagesEl.insertBefore(div, typingEl);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function setLoading(state) {
+    sending = state;
+    btnSend.disabled = state;
+    inputEl.disabled = state;
+    typingEl.style.display = state ? 'block' : 'none';
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  async function sendMessage() {
+    const text = inputEl.value.trim();
+    if (!text || sending) return;
+
+    inputEl.value = '';
+    appendBubble(text, 'user', null);
+    setLoading(true);
+
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: text, session_id: sessionId })
+      });
+      const data = await resp.json();
+      appendBubble(data.response || '(sem resposta)', 'bot', data.pdf_url || null);
+    } catch (e) {
+      appendBubble('Erro de conexão com o servidor.', 'bot', null);
+    } finally {
+      setLoading(false);
+      inputEl.focus();
+    }
+  }
+
+  async function resetSession() {
+    await fetch('/api/chat/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId })
+    });
+    messagesEl.querySelectorAll('.bubble').forEach(b => b.remove());
+    // Inicia nova conversa automaticamente
+    sendEmpty();
+  }
+
+  async function sendEmpty() {
+    setLoading(true);
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: '', session_id: sessionId })
+      });
+      const data = await resp.json();
+      appendBubble(data.response || '(sem resposta)', 'bot', null);
+    } catch(e) {
+      appendBubble('Erro ao conectar. Verifique se o servidor está rodando.', 'bot', null);
+    } finally {
+      setLoading(false);
+      inputEl.focus();
+    }
+  }
+
+  inputEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') sendMessage();
+  });
+
+  // Inicia a conversa ao carregar a página
+  sendEmpty();
+</script>
+</body>
+</html>

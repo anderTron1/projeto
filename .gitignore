@@ -6,3 +6,6 @@ db_chroma/
 *.pickle
 .huggingface/
 *.env
+__pycache__/
+*.pyc
+static/
