@@ -49,8 +49,11 @@ class TestPipelineListarDificuldade(unittest.TestCase):
 
     def setUp(self):
         _limpar(self.PHONE)
+        self._yt = patch("app.agent.agent.buscar_videos", return_value=[])
+        self._yt.start()
 
     def tearDown(self):
+        self._yt.stop()
         _limpar(self.PHONE)
         for f in PDFS_DIR.glob("plano_aula_*.pdf"):
             try:
@@ -110,8 +113,11 @@ class TestPipelineAlunoEspecifico(unittest.TestCase):
 
     def setUp(self):
         _limpar(self.PHONE)
+        self._yt = patch("app.agent.agent.buscar_videos", return_value=[])
+        self._yt.start()
 
     def tearDown(self):
+        self._yt.stop()
         _limpar(self.PHONE)
         for f in PDFS_DIR.glob("plano_aula_*.pdf"):
             try:
@@ -167,8 +173,11 @@ class TestPipelineMultiploUsuarios(unittest.TestCase):
     def setUp(self):
         _limpar(self.PHONE_A)
         _limpar(self.PHONE_B)
+        self._yt = patch("app.agent.agent.buscar_videos", return_value=[])
+        self._yt.start()
 
     def tearDown(self):
+        self._yt.stop()
         _limpar(self.PHONE_A)
         _limpar(self.PHONE_B)
         for f in PDFS_DIR.glob("plano_aula_*.pdf"):
@@ -222,8 +231,11 @@ class TestPipelineReinicio(unittest.TestCase):
 
     def setUp(self):
         _limpar(self.PHONE)
+        self._yt = patch("app.agent.agent.buscar_videos", return_value=[])
+        self._yt.start()
 
     def tearDown(self):
+        self._yt.stop()
         _limpar(self.PHONE)
         for f in PDFS_DIR.glob("plano_aula_*.pdf"):
             try:

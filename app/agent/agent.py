@@ -7,6 +7,7 @@ Fluxo:
     Opção 2: Listar com dificuldade (<6) → seleciona aluno → bimestre → plano
 """
 import os
+import re
 import pandas as pd
 import unidecode
 from dotenv import load_dotenv
@@ -14,6 +15,7 @@ from dotenv import load_dotenv
 from app.agent.plano_base import obter_plano_base
 from app.generate_pdf.generate_pdf import gerar_pdf
 from app.agent.llm.factory import get_llm_agent
+from app.agent.youtube_search import buscar_videos
 
 load_dotenv()
 
@@ -128,6 +130,77 @@ def _fmt_aluno_dificuldade(entrada: dict) -> str:
     return f"{entrada['aluno']} — {bims_str}"
 
 
+# ── YouTube ────────────────────────────────────────────────────────────────────
+def _inserir_links_youtube(plano: str, disciplina: str, bimestre: int) -> tuple[str, list[dict]]:
+    """
+    Substitui o conteúdo da seção 3 (TÓPICOS DE VÍDEO-AULAS) pelos links reais
+    encontrados no YouTube. Retorna (plano_modificado, lista_de_videos).
+    """
+    linhas = plano.split("\n")
+    idx_sec3 = None
+    idx_sec4 = None
+
+    for i, linha in enumerate(linhas):
+        upper = linha.strip().upper()
+        if idx_sec3 is None and ("VÍDEO" in upper or "VIDEO" in upper) and (
+            "PESQUISA" in upper or "TÓPICO" in upper or "TOPICO" in upper
+        ):
+            idx_sec3 = i
+            continue
+        if idx_sec3 is not None and idx_sec4 is None:
+            if re.search(r"\b4[.\-)]", upper) or "MAPA" in upper or "PRÉ-REQUISIT" in upper or "PRE-REQUISIT" in upper:
+                idx_sec4 = i
+                break
+
+    if idx_sec3 is None:
+        return plano, []
+
+    sec3_end = idx_sec4 if idx_sec4 is not None else len(linhas)
+
+    # Extrai tópicos que o LLM sugeriu para usar como queries
+    topicos = []
+    for linha in linhas[idx_sec3 + 1 : sec3_end]:
+        clean = re.sub(r"^[-•*\d.)\s#]+", "", linha.strip()).strip()
+        upper_c = clean.upper()
+        if clean and len(clean) > 4 and "VÍDEO" not in upper_c and "VIDEO" not in upper_c:
+            topicos.append(clean)
+
+    # Busca no YouTube
+    videos: list[dict] = []
+    queries = topicos[:3] if topicos else [f"{disciplina} {bimestre}º bimestre"]
+    for topico in queries:
+        videos.extend(buscar_videos(f"{topico} {disciplina} aula", max_results=2))
+        if len(videos) >= 4:
+            break
+
+    if not videos:
+        videos = buscar_videos(f"{disciplina} {bimestre}º bimestre aula", max_results=3)
+
+    videos = videos[:4]
+
+    # Reconstrói a seção 3 com links reais
+    header = linhas[idx_sec3]
+    nova_sec3 = [header, ""]
+    for j, v in enumerate(videos, 1):
+        nova_sec3.append(f"{j}. {v['titulo']}")
+        nova_sec3.append(f"   Canal: {v['canal']}")
+        nova_sec3.append(f"   Link: {v['url']}")
+        nova_sec3.append("")
+
+    novo_plano = "\n".join(linhas[:idx_sec3] + nova_sec3 + linhas[sec3_end:])
+    return novo_plano, videos
+
+
+def _formatar_videos_chat(videos: list[dict]) -> str:
+    if not videos:
+        return ""
+    linhas = ["\n\n*Video-aulas sugeridas:*"]
+    for i, v in enumerate(videos, 1):
+        linhas.append(f"{i}. {v['titulo']}")
+        linhas.append(f"   {v['url']}")
+    return "\n".join(linhas)
+
+
 # ── Geração de plano ───────────────────────────────────────────────────────────
 def _gerar_plano(session: dict) -> str:
     aluno = session["aluno"]
@@ -188,6 +261,7 @@ def _apresentar_bimestres_dificuldade(session: dict) -> tuple[str, str | None]:
         session["bimestre"] = bim
         session["nota"] = nota
         plano = _gerar_plano(session)
+        plano, videos = _inserir_links_youtube(plano, session["disciplina"], bim)
         pdf_path = gerar_pdf(plano)
         session["etapa"] = "apos_plano"
         return (
@@ -399,6 +473,7 @@ def chat_agent_response(msg: str, phone: str = "default") -> tuple[str, str | No
         session["bimestre"] = bim
         session["nota"] = nota
         plano = _gerar_plano(session)
+        plano, videos = _inserir_links_youtube(plano, session["disciplina"], bim)
         pdf_path = gerar_pdf(plano)
         session["etapa"] = "apos_plano"
         return (

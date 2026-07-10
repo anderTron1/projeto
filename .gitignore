@@ -9,3 +9,5 @@ db_chroma/
 __pycache__/
 *.pyc
 static/
+server_err.txt
+server_out.txt

@@ -37,7 +37,7 @@ class PDFPlano(FPDF):
         self.set_font("Arial", "I", 8)
         self.cell(0, 10, f"Página {self.page_no()}", align="C")
 
-def gerar_pdf(texto):
+def gerar_pdf(texto, videos=None):
     texto = normalizar_texto_pdf(texto)
 
     pasta = "static/pdfs"
@@ -76,6 +76,26 @@ def gerar_pdf(texto):
             else:
                 pdf.write(8, parte)
         pdf.ln(8)
+
+    if videos:
+        pdf.ln(6)
+        pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+        pdf.ln(6)
+        pdf.set_font("Arial", "B", 13)
+        pdf.cell(0, 8, "VIDEO-AULAS SUGERIDAS", ln=True)
+        pdf.ln(2)
+        for i, v in enumerate(videos, 1):
+            titulo = normalizar_texto_pdf(v.get("titulo", ""))
+            canal = normalizar_texto_pdf(v.get("canal", ""))
+            url = v.get("url", "")
+            pdf.set_font("Arial", "B", 11)
+            pdf.multi_cell(0, 7, f"{i}. {titulo}")
+            pdf.set_font("Arial", "", 10)
+            pdf.cell(0, 6, f"   Canal: {canal}", ln=True)
+            pdf.set_font("Arial", "I", 10)
+            pdf.cell(0, 6, f"   {url}", ln=True)
+            pdf.set_font("Arial", "", 12)
+            pdf.ln(3)
 
     pdf.output(caminho)
     return nome
