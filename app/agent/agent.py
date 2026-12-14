@@ -94,9 +94,8 @@ MSG_ERRO_INTERNO = (
 MSG_OCUPADO = "Ainda estou gerando o plano anterior. Aguarde, ele chegará em instantes."
 MSG_MENU_MODELO = (
     "Qual modelo de IA deseja usar?\n\n"
-    "1 - Gemini\n"
-    "2 - Groq (GPT-OSS)\n"
-    "3 - OpenAI (GPT)"
+    "1 - OpenAI (GPT)\n"
+    "2 - Groq (GPT-OSS)"
 )
 MSG_INICIAL = "Deseja consultar alunos?\n\n1 - Sim\n2 - Não"
 MSG_ATE_LOGO = "Até logo! Quando precisar, é só enviar qualquer mensagem para começar de novo."
@@ -505,9 +504,9 @@ def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
 
     # ── Escolha do modelo ──────────────────────────────────────────────────────
     if etapa == "escolher_modelo":
-        mapa = {"1": "gemini", "2": "groq", "3": "openai"}
+        mapa = {"1": "openai", "2": "groq"}
         if txt not in mapa:
-            return "Opção inválida. Responda com *1*, *2* ou *3*.\n\n" + MSG_MENU_MODELO, None
+            return "Opção inválida. Responda com *1* ou *2*.\n\n" + MSG_MENU_MODELO, None
         llm = _criar_llm(mapa[txt])
         if llm is None:
             return (

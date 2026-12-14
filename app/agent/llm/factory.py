@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 def get_llm_agent(provider=None):
     if provider is None:
-        provider = os.getenv("LLM_PROVIDER", "gemini")
+        provider = os.getenv("LLM_PROVIDER", "groq")
     provider = provider.lower()
 
     if provider == "gemini":

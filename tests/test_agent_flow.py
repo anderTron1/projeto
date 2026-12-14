@@ -226,10 +226,18 @@ class TestIsolamentoDeSessoes(unittest.TestCase):
         phone_a, phone_b = "test_iso_C", "test_iso_D"
         chat_agent_response("", phone_a)
         chat_agent_response("", phone_b)
-        chat_agent_response("1", phone_a)  # Gemini
-        chat_agent_response("3", phone_b)  # OpenAI
-        self.assertEqual(SESSIONS[phone_a]["llm"], {"provider": "gemini"})
-        self.assertEqual(SESSIONS[phone_b]["llm"], {"provider": "openai"})
+        chat_agent_response("1", phone_a)  # OpenAI
+        chat_agent_response("2", phone_b)  # Groq
+        self.assertEqual(SESSIONS[phone_a]["llm"], {"provider": "openai"})
+        self.assertEqual(SESSIONS[phone_b]["llm"], {"provider": "groq"})
+
+    def test_gemini_fora_do_menu(self, mock_plano, mock_pdf):
+        phone = "test_iso_E"
+        chat_agent_response("", phone)
+        resposta, _ = chat_agent_response("3", phone)
+        self.assertIn("Opção inválida", resposta)
+        self.assertNotIn("Gemini", resposta)
+        self.assertEqual(SESSIONS[phone]["etapa"], "escolher_modelo")
 
 
 if __name__ == "__main__":
