@@ -9,6 +9,7 @@ Fluxo:
 import os
 import re
 import threading
+import traceback
 import pandas as pd
 import unidecode
 from dotenv import load_dotenv
@@ -36,13 +37,73 @@ SESSIONS: dict[str, dict] = {}
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
 
+# Limite de caracteres do conteúdo curricular enviado ao LLM. O plano gratuito
+# da Groq tem limite baixo de tokens por minuto; prompts muito grandes são
+# recusados (erro 413/429) e o plano não é gerado.
+MAX_CHARS_CONTEUDO = 6000
+
 # Texto devolvido pelos agentes LLM (gemini/groq/openai) quando a API falha
 ERRO_LLM = "Desculpe, ocorreu um erro ao gerar o plano de aula."
+
+# Comandos aceitos em qualquer etapa da conversa
+DICA_COMANDOS = "Envie *menu* para recomeçar, *modelo* para trocar a IA ou *sair* para encerrar."
+
 MSG_FALHA_LLM = (
-    "Não consegui gerar o plano agora (o serviço de IA não respondeu).\n\n"
-    "Aguarde alguns segundos e envie *{opcao}* para tentar novamente."
+    "Não consegui gerar o plano agora: {motivo}\n\n"
+    "O que você pode fazer:\n"
+    "{dica_repetir}"
+    "• Envie *modelo* para escolher outra IA e continuar daqui;\n"
+    "• Envie *menu* para recomeçar."
+)
+# Motivo exibido ao usuário conforme o tipo de erro do LLM (ver llm/base.py)
+MOTIVOS_FALHA_LLM = {
+    "chave": "a chave de acesso da {ia} está inválida ou expirou. "
+             "Avise o responsável pelo sistema para atualizá-la.",
+    "limite": "o limite de uso gratuito da {ia} foi atingido no momento.",
+    "indisponivel": "o serviço da {ia} está sobrecarregado ou fora do ar no momento.",
+    "modelo": "o modelo configurado da {ia} não está mais disponível. "
+              "Avise o responsável pelo sistema.",
+}
+MOTIVO_PADRAO = "o serviço da {ia} não respondeu."
+# Erros que podem passar sozinhos: vale sugerir repetir
+ERROS_TEMPORARIOS = {"limite", "indisponivel", "outro", None}
+
+
+def _msg_falha_llm(llm, opcao: str) -> str:
+    ia = getattr(llm, "nome", None)
+    if not isinstance(ia, str):
+        ia = "IA"
+    tipo = getattr(llm, "ultimo_erro", None)
+    if not isinstance(tipo, str):
+        tipo = None
+    motivo = MOTIVOS_FALHA_LLM.get(tipo, MOTIVO_PADRAO).format(ia=ia)
+    dica = (
+        f"• Aguarde cerca de 1 minuto e envie *{opcao}* para tentar novamente;\n"
+        if tipo in ERROS_TEMPORARIOS else ""
+    )
+    return MSG_FALHA_LLM.format(motivo=motivo, dica_repetir=dica)
+MSG_FALHA_PDF = (
+    "O plano foi gerado, mas houve um problema ao montar o arquivo PDF.\n\n"
+    "Envie *{opcao}* para tentar novamente ou *menu* para recomeçar."
+)
+MSG_ERRO_INTERNO = (
+    "Ops, aconteceu um erro inesperado ao processar sua mensagem.\n\n"
+    "Tente enviar a mesma resposta de novo. Se o erro continuar, envie *menu* "
+    "para recomeçar a consulta."
 )
 MSG_OCUPADO = "Ainda estou gerando o plano anterior. Aguarde, ele chegará em instantes."
+MSG_MENU_MODELO = (
+    "Qual modelo de IA deseja usar?\n\n"
+    "1 - Gemini\n"
+    "2 - Groq (GPT-OSS)\n"
+    "3 - OpenAI (GPT)"
+)
+MSG_INICIAL = "Deseja consultar alunos?\n\n1 - Sim\n2 - Não"
+MSG_ATE_LOGO = "Até logo! Quando precisar, é só enviar qualquer mensagem para começar de novo."
+
+CMD_MENU = {"menu", "inicio", "reiniciar", "recomecar", "voltar"}
+CMD_SAIR = {"sair", "cancelar", "encerrar", "tchau"}
+CMD_MODELO = {"modelo", "trocar modelo", "trocar ia", "mudar modelo"}
 
 
 # ── Helpers de normalização ────────────────────────────────────────────────────
@@ -139,6 +200,13 @@ def _listar_com_dificuldade(disciplina: str, turma: str) -> list[dict]:
     return sorted(resultado, key=lambda x: x["aluno"])
 
 
+def _opcoes_bimestres(session: dict) -> str:
+    return "\n".join(
+        f"{i} - {b}º Bimestre (nota: {n:.1f})"
+        for i, (b, n) in enumerate(session.get("bims_opcoes") or [], 1)
+    )
+
+
 def _fmt_aluno_dificuldade(entrada: dict) -> str:
     bims_str = " | ".join(f"{b}º Bim: {n:.1f}" for b, n in entrada["bims"])
     return f"{entrada['aluno']} — {bims_str}"
@@ -190,7 +258,13 @@ def _inserir_links_youtube(plano: str, disciplina: str, bimestre: int) -> tuple[
     if not videos:
         videos = buscar_videos(f"{disciplina} {bimestre}º bimestre aula", max_results=3)
 
-    videos = videos[:4]
+    # Remove vídeos repetidos (a mesma aula pode aparecer para tópicos diferentes)
+    unicos, vistos = [], set()
+    for v in videos:
+        if v["url"] not in vistos:
+            vistos.add(v["url"])
+            unicos.append(v)
+    videos = unicos[:4]
 
     # Reconstrói a seção 3 com links reais
     header = linhas[idx_sec3]
@@ -224,6 +298,8 @@ def _gerar_plano(session: dict) -> str:
     llm = session["llm"]
 
     conteudo = obter_plano_base(bimestre, disciplina, query_extra=aluno)
+    if conteudo and len(conteudo) > MAX_CHARS_CONTEUDO:
+        conteudo = conteudo[:MAX_CHARS_CONTEUDO].rsplit("\n", 1)[0]
     bloco_conteudo = (
         f"\nConteúdo curricular disponível:\n{conteudo}"
         if conteudo
@@ -257,13 +333,49 @@ REGRAS:
 - Escreva exclusivamente para o aluno, tratando-o por "você", sem usar nome
 """
 
-    session["historico"].append({"role": "user", "content": prompt})
-    resposta = llm.gerar_texto_com_historico(session["historico"])
+    # Cada plano é independente: não reenviamos planos anteriores ao LLM,
+    # o que dobraria o tamanho do prompt (e o consumo de cota) a cada consulta.
+    historico = [{"role": "user", "content": prompt}]
+    resposta = llm.gerar_texto_com_historico(historico)
     if not resposta or resposta.strip() == ERRO_LLM:
-        session["historico"].pop()  # descarta a tentativa para permitir repetir
         return None
-    session["historico"].append({"role": "assistant", "content": resposta})
+    historico.append({"role": "assistant", "content": resposta})
+    session["historico"] = historico
     return resposta
+
+
+def _finalizar_plano(session: dict, opcao_repetir: str) -> tuple[str, str | None]:
+    """
+    Gera o plano no LLM, insere os vídeos e monta o PDF.
+    Em caso de falha, mantém a etapa de escolha do bimestre para o usuário repetir.
+    """
+    bim, nota = session["bimestre"], session["nota"]
+    session["etapa"] = "confirmando_bimestre_plano"
+
+    plano = _gerar_plano(session)
+    if plano is None:
+        return _msg_falha_llm(session["llm"], opcao_repetir), None
+
+    try:
+        plano, _ = _inserir_links_youtube(plano, session["disciplina"], bim)
+    except Exception:
+        # Sem vídeos o plano continua útil; não interrompe o fluxo
+        print(f"Erro ao buscar vídeos:\n{traceback.format_exc()}")
+
+    try:
+        pdf_path = gerar_pdf(plano, aluno=session["aluno"])
+    except Exception:
+        print(f"Erro ao gerar PDF:\n{traceback.format_exc()}")
+        return MSG_FALHA_PDF.format(opcao=opcao_repetir), None
+
+    session["etapa"] = "apos_plano"
+    return (
+        f"Plano gerado para *{session['aluno']}* — "
+        f"{bim}º Bimestre (nota: {nota:.1f}).\n"
+        "Aguarde, estou enviando o PDF...\n\n"
+        "Deseja fazer outra consulta?\n\n1 - Sim\n2 - Não",
+        pdf_path,
+    )
 
 
 # ── Submáquinas reutilizáveis ──────────────────────────────────────────────────
@@ -278,21 +390,8 @@ def _apresentar_bimestres_dificuldade(session: dict) -> tuple[str, str | None]:
         bim, nota = bims[0]
         session["bimestre"] = bim
         session["nota"] = nota
-        plano = _gerar_plano(session)
-        if plano is None:
-            # Único bimestre já selecionado: "1" no menu de bimestres repete a geração
-            session["etapa"] = "confirmando_bimestre_plano"
-            return MSG_FALHA_LLM.format(opcao="1"), None
-        plano, videos = _inserir_links_youtube(plano, session["disciplina"], bim)
-        pdf_path = gerar_pdf(plano, aluno=session["aluno"])
-        session["etapa"] = "apos_plano"
-        return (
-            f"Plano gerado para *{session['aluno']}* — "
-            f"{bim}º Bimestre (nota: {nota:.1f}).\n"
-            "Aguarde, estou enviando o PDF...\n\n"
-            "Deseja fazer outra consulta?\n\n1 - Sim\n2 - Não",
-            pdf_path,
-        )
+        # Único bimestre: "1" no menu de bimestres repete a geração em caso de falha
+        return _finalizar_plano(session, opcao_repetir="1")
 
     session["etapa"] = "confirmando_bimestre_plano"
     linhas = [f"*{session['aluno']}* — escolha o bimestre para o plano:\n"]
@@ -345,40 +444,92 @@ def chat_agent_response(msg: str, phone: str = "default") -> tuple[str, str | No
     if not lock.acquire(blocking=False):
         return MSG_OCUPADO, None
     try:
-        return _processar_mensagem(msg, phone)
+        return _processar_mensagem(msg or "", phone)
+    except Exception:
+        # Nunca deixa o usuário sem resposta: registra o erro e orienta o próximo passo
+        print(f"Erro no agente (sessão {phone}):\n{traceback.format_exc()}")
+        return MSG_ERRO_INTERNO, None
     finally:
         lock.release()
 
 
+def _criar_llm(provider: str | None = None):
+    """Cria o agente LLM; devolve None se o provedor não puder ser iniciado (ex.: sem chave)."""
+    try:
+        return get_llm_agent(provider)
+    except Exception as e:
+        print(f"Não foi possível iniciar o LLM '{provider}': {e}")
+        return None
+
+
+def _comando_global(txt: str, phone: str, session: dict) -> tuple[str, str | None] | None:
+    """Comandos aceitos em qualquer etapa: menu, sair, modelo."""
+    cmd = _norm(txt)
+    if cmd in CMD_SAIR:
+        _reset(phone)
+        return MSG_ATE_LOGO, None
+    if cmd in CMD_MENU:
+        _reset(phone, manter_llm=True)
+        return _processar_mensagem("", phone)
+    if cmd in CMD_MODELO:
+        if session["etapa"] != "escolher_modelo":
+            session["etapa_retorno"] = session["etapa"]
+        session["etapa"] = "escolher_modelo"
+        return MSG_MENU_MODELO, None
+    return None
+
+
 def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
     session = _session(phone)
-    etapa = session["etapa"]
     txt = msg.strip()
+
+    if txt:
+        resposta_cmd = _comando_global(txt, phone, session)
+        if resposta_cmd is not None:
+            return resposta_cmd
+    etapa = session["etapa"]
 
     # ── Início de sessão ───────────────────────────────────────────────────────
     if etapa is None:
         if ESCOLHER_MODELO and session["llm"] is None:
             session["etapa"] = "escolher_modelo"
             return (
-                "Olá! Qual modelo de IA deseja usar?\n\n"
-                "1 - Gemini\n"
-                "2 - Groq (LLaMA)\n"
-                "3 - OpenAI (GPT)",
+                "Olá! Sou o assistente de planos de estudo.\n"
+                f"_Dica: {DICA_COMANDOS}_\n\n" + MSG_MENU_MODELO,
                 None,
             )
         if session["llm"] is None:
-            session["llm"] = get_llm_agent()
+            session["llm"] = _criar_llm()
         session["etapa"] = "inicial"
-        return "Deseja consultar alunos?\n\n1 - Sim\n2 - Não", None
+        return MSG_INICIAL, None
 
     # ── Escolha do modelo ──────────────────────────────────────────────────────
     if etapa == "escolher_modelo":
         mapa = {"1": "gemini", "2": "groq", "3": "openai"}
         if txt not in mapa:
-            return "Opção inválida. Escolha 1, 2 ou 3.", None
-        session["llm"] = get_llm_agent(mapa[txt])
+            return "Opção inválida. Responda com *1*, *2* ou *3*.\n\n" + MSG_MENU_MODELO, None
+        llm = _criar_llm(mapa[txt])
+        if llm is None:
+            return (
+                "Esse modelo não está disponível no momento (verifique a chave da API no .env).\n"
+                "Escolha outro:\n\n" + MSG_MENU_MODELO,
+                None,
+            )
+        session["llm"] = llm
+        retorno = session.pop("etapa_retorno", None)
+        if retorno and retorno not in ("escolher_modelo", "inicial"):
+            # Trocou de modelo no meio da consulta: continua de onde parou
+            session["etapa"] = retorno
+            if retorno == "confirmando_bimestre_plano":
+                return (
+                    "Modelo alterado! Continuando a consulta.\n\n"
+                    "Envie o número do bimestre para gerar o plano:\n\n"
+                    + _opcoes_bimestres(session),
+                    None,
+                )
+            return "Modelo alterado! Continue respondendo a última pergunta.", None
         session["etapa"] = "inicial"
-        return "Modelo selecionado!\n\nDeseja consultar alunos?\n\n1 - Sim\n2 - Não", None
+        return "Modelo selecionado!\n\n" + MSG_INICIAL, None
 
     # ── Inicial ────────────────────────────────────────────────────────────────
     if etapa == "inicial":
@@ -387,29 +538,25 @@ def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
             return _menu("Qual disciplina?", _disciplinas()), None
         if txt == "2":
             _reset(phone)
-            return "Até logo!", None
-        return "Escolha *1* para Sim ou *2* para Não.", None
+            return MSG_ATE_LOGO, None
+        return "Não entendi. Escolha *1* para Sim ou *2* para Não.", None
 
     # ── Disciplina ─────────────────────────────────────────────────────────────
     if etapa == "confirmando_disciplina":
-        if not txt.isdigit():
-            return "Por favor, informe o número da opção.", None
         disciplinas = _disciplinas()
-        idx = int(txt) - 1
+        idx = int(txt) - 1 if txt.isdigit() else -1
         if not (0 <= idx < len(disciplinas)):
-            return "Opção inválida. Escolha novamente.", None
+            return "Opção inválida. Responda com o número da disciplina:\n\n" + _menu("Qual disciplina?", disciplinas), None
         session["disciplina"] = disciplinas[idx]
         session["etapa"] = "confirmando_turma"
         return _menu("Qual turma?", _turmas()), None
 
     # ── Turma ──────────────────────────────────────────────────────────────────
     if etapa == "confirmando_turma":
-        if not txt.isdigit():
-            return "Por favor, informe o número da opção.", None
         turmas = _turmas()
-        idx = int(txt) - 1
+        idx = int(txt) - 1 if txt.isdigit() else -1
         if not (0 <= idx < len(turmas)):
-            return "Opção inválida. Escolha novamente.", None
+            return "Opção inválida. Responda com o número da turma:\n\n" + _menu("Qual turma?", turmas), None
         session["turma"] = turmas[idx]
         session["etapa"] = "confirmando_opcao"
         disc = session["disciplina"]
@@ -450,7 +597,12 @@ def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
             linhas += ["", "Escolha um aluno para gerar o plano:"]
             return "\n".join(linhas), None
 
-        return "Escolha *1* ou *2*.", None
+        return (
+            "Não entendi. Escolha:\n\n"
+            "1 - Gerar plano para um aluno específico\n"
+            "2 - Listar alunos com dificuldade (nota < 6.0)",
+            None,
+        )
 
     # ── Pedir nome (aluno específico) ──────────────────────────────────────────
     if etapa == "pedir_nome":
@@ -461,7 +613,7 @@ def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
             return (
                 f"Nenhum aluno encontrado com o nome *{txt}* em "
                 f"*{session['disciplina']}* / *{session['turma']}*.\n\n"
-                "Tente novamente com o nome (pode ser parcial):",
+                "Tente novamente com o nome (pode ser parcial) ou envie *menu* para recomeçar:",
                 None,
             )
         if len(encontrados) > 1:
@@ -477,23 +629,19 @@ def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
 
     # ── Selecionar aluno (ambiguidade de nome) ─────────────────────────────────
     if etapa == "selecionando_aluno":
-        if not txt.isdigit():
-            return "Informe o número do aluno.", None
         lista = session["lista_alunos"]
-        idx = int(txt) - 1
+        idx = int(txt) - 1 if txt.isdigit() else -1
         if not (0 <= idx < len(lista)):
-            return "Opção inválida.", None
+            return f"Opção inválida. Responda com um número de 1 a {len(lista)}.", None
         row = lista[idx]
         return _processar_aluno_encontrado(row, session)
 
     # ── Selecionar aluno da lista de dificuldades ──────────────────────────────
     if etapa == "listando_dificuldades":
-        if not txt.isdigit():
-            return "Informe o número do aluno.", None
         lista = session["lista_dificuldades"]
-        idx = int(txt) - 1
+        idx = int(txt) - 1 if txt.isdigit() else -1
         if not (0 <= idx < len(lista)):
-            return "Opção inválida.", None
+            return f"Opção inválida. Responda com um número de 1 a {len(lista)}.", None
         entrada = lista[idx]
         session["aluno"] = entrada["aluno"]
         session["bims_opcoes"] = entrada["bims"]
@@ -501,28 +649,14 @@ def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
 
     # ── Confirmar bimestre para o plano ───────────────────────────────────────
     if etapa == "confirmando_bimestre_plano":
-        if not txt.isdigit():
-            return "Informe o número do bimestre.", None
         bims = session["bims_opcoes"]
-        idx = int(txt) - 1
+        idx = int(txt) - 1 if txt.isdigit() else -1
         if not (0 <= idx < len(bims)):
-            return "Opção inválida.", None
+            return "Opção inválida. Responda com o número do bimestre:\n\n" + _opcoes_bimestres(session), None
         bim, nota = bims[idx]
         session["bimestre"] = bim
         session["nota"] = nota
-        plano = _gerar_plano(session)
-        if plano is None:
-            return MSG_FALHA_LLM.format(opcao=txt), None  # etapa mantida
-        plano, videos = _inserir_links_youtube(plano, session["disciplina"], bim)
-        pdf_path = gerar_pdf(plano, aluno=session["aluno"])
-        session["etapa"] = "apos_plano"
-        return (
-            f"Plano gerado para *{session['aluno']}* — "
-            f"{bim}º Bimestre (nota: {nota:.1f}).\n"
-            "Aguarde, estou enviando o PDF...\n\n"
-            "Deseja fazer outra consulta?\n\n1 - Sim\n2 - Não",
-            pdf_path,
-        )
+        return _finalizar_plano(session, opcao_repetir=txt)
 
     # ── Pós plano ──────────────────────────────────────────────────────────────
     if etapa == "apos_plano":
@@ -530,12 +664,12 @@ def _processar_mensagem(msg: str, phone: str) -> tuple[str, str | None]:
             _reset(phone, manter_llm=True)
             s = _session(phone)
             s["etapa"] = "inicial"
-            return "Deseja consultar alunos?\n\n1 - Sim\n2 - Não", None
+            return MSG_INICIAL, None
         if txt == "2":
             _reset(phone)
-            return "Até logo!", None
-        return "Escolha *1* para continuar ou *2* para sair.", None
+            return MSG_ATE_LOGO, None
+        return "Escolha *1* para fazer outra consulta ou *2* para sair.", None
 
-    # Fallback
-    _reset(phone)
-    return "Sessão encerrada. Envie qualquer mensagem para começar novamente.", None
+    # Fallback: etapa desconhecida → recomeça mantendo o modelo escolhido
+    _reset(phone, manter_llm=True)
+    return _processar_mensagem("", phone)

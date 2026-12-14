@@ -8,7 +8,11 @@ import shutil
 import matplotlib
 matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt
+# API orientada a objetos do Matplotlib (sem pyplot): o pyplot guarda estado
+# global e não é seguro quando dois PDFs são gerados ao mesmo tempo em threads
+# diferentes (ex.: duas mensagens do WhatsApp processadas em paralelo).
+from matplotlib.figure import Figure
+from pathlib import Path
 
 from PIL import Image
 from datetime import datetime
@@ -19,8 +23,11 @@ from fpdf import FPDF
 # CONFIGURAÇÕES
 # ============================================================
 
-PASTA_PDFS = "static/pdfs"
-PASTA_FORMULAS = "static/formulas"
+# Caminhos absolutos: funcionam independentemente da pasta de onde o servidor
+# foi iniciado (o Flask serve /static a partir da raiz do projeto).
+RAIZ_PROJETO = Path(__file__).resolve().parents[2]
+PASTA_PDFS = str(RAIZ_PROJETO / "static" / "pdfs")
+PASTA_FORMULAS = str(RAIZ_PROJETO / "static" / "formulas")
 
 DPI = 220
 FONTE_FORMULA = 18
@@ -104,33 +111,25 @@ def renderizar_formula(latex):
         nome
     )
 
-    fig = plt.figure(figsize=(8, 1))
+    fig = Figure(figsize=(8, 1))
 
-    try:
+    fig.text(
+        0.5,
+        0.5,
+        f"${latex}$",
+        fontsize=FONTE_FORMULA,
+        ha="center",
+        va="center"
+    )
 
-        fig.text(
-            0.5,
-            0.5,
-            f"${latex}$",
-            fontsize=FONTE_FORMULA,
-            ha="center",
-            va="center"
-        )
-
-        plt.axis("off")
-
-        fig.savefig(
-            caminho,
-            format="png",
-            bbox_inches="tight",
-            transparent=True,
-            dpi=DPI,
-            pad_inches=0.12
-        )
-
-    finally:
-
-        plt.close(fig)
+    fig.savefig(
+        caminho,
+        format="png",
+        bbox_inches="tight",
+        transparent=True,
+        dpi=DPI,
+        pad_inches=0.12
+    )
 
     with Image.open(caminho) as imagem:
 

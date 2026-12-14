@@ -78,8 +78,8 @@ class TestAgentUsaRAGReal(unittest.TestCase):
         self.assertIn("Sem conte", prompt)          # "Sem conteúdo curricular..."
         self.assertIn("curricular", prompt)
 
-    def test_historico_acumulado_entre_chamadas(self):
-        """O histórico deve crescer a cada chamada ao LLM."""
+    def test_historico_nao_acumula_entre_planos(self):
+        """Cada plano é independente: o prompt não carrega planos anteriores (economiza cota)."""
         mock_llm = MagicMock()
         mock_llm.gerar_texto_com_historico.return_value = PLANO_FAKE
 
@@ -95,7 +95,9 @@ class TestAgentUsaRAGReal(unittest.TestCase):
         self.assertEqual(len(s["historico"]), 2)  # user + assistant
 
         _gerar_plano(s)
-        self.assertEqual(len(s["historico"]), 4)  # mais user + assistant
+        self.assertEqual(len(s["historico"]), 2)  # substituído, não acumulado
+        enviado = mock_llm.gerar_texto_com_historico.call_args[0][0]
+        self.assertEqual(sum(m["role"] == "user" for m in enviado), 1)  # só o prompt atual
 
 
 class TestRAGEPlanoBase(unittest.TestCase):

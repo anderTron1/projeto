@@ -281,7 +281,8 @@ class TestWebhookWhatsapp(unittest.TestCase):
         data = json.loads(resp.data)
         self.assertIn("erro", data["status"])
 
-    def test_aceita_mensagem_valida(self):
+    @patch("run.processar_e_enviar")  # não envia nada de verdade pela Z-API
+    def test_aceita_mensagem_valida(self, _mock_proc):
         resp = self._post_webhook({
             "isGroup": False,
             "phone": "5511999999999",

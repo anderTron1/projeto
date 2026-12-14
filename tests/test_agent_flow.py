@@ -221,16 +221,15 @@ class TestIsolamentoDeSessoes(unittest.TestCase):
         # Usuário B não deve ser afetado
         self.assertEqual(SESSIONS[phone_b]["etapa"], "escolher_modelo")
 
-    def test_escolhas_diferentes_de_modelo(self, mock_plano, mock_pdf):
+    @patch("app.agent.agent.get_llm_agent", side_effect=lambda p=None: {"provider": p})
+    def test_escolhas_diferentes_de_modelo(self, mock_factory, mock_plano, mock_pdf):
         phone_a, phone_b = "test_iso_C", "test_iso_D"
         chat_agent_response("", phone_a)
         chat_agent_response("", phone_b)
         chat_agent_response("1", phone_a)  # Gemini
         chat_agent_response("3", phone_b)  # OpenAI
-        self.assertNotEqual(
-            type(SESSIONS[phone_a]["llm"]),
-            type(SESSIONS[phone_b]["llm"]),
-        )
+        self.assertEqual(SESSIONS[phone_a]["llm"], {"provider": "gemini"})
+        self.assertEqual(SESSIONS[phone_b]["llm"], {"provider": "openai"})
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import base64
 import os
 import requests
 
@@ -8,51 +9,83 @@ ZAPI_TOKEN = os.getenv("ZAPI_TOKEN")
 ZAPI_INSTANCE = os.getenv("ZAPI_INSTANCE")
 ZAPI_CLIENT_TOKEN = os.getenv("ZAPI_CLIENT_TOKEN")
 
-def enviar_whatsapp(numero, mensagem=None, url_pdf=None):
-    
+TIMEOUT = 60
 
+
+def _base_url() -> str:
+    return f"https://api.z-api.io/instances/{ZAPI_INSTANCE}/token/{ZAPI_TOKEN}"
+
+
+def _headers() -> dict:
     headers = {"Content-Type": "application/json"}
     if ZAPI_CLIENT_TOKEN:
         headers["client-token"] = ZAPI_CLIENT_TOKEN
+    return headers
 
-    # --- Envio de Texto ---
+
+def _post(endpoint: str, payload: dict, descricao: str) -> bool:
+    """Faz o POST na Z-API e devolve True somente se a mensagem foi aceita."""
+    try:
+        resp = requests.post(f"{_base_url()}/{endpoint}", json=payload,
+                             headers=_headers(), timeout=TIMEOUT)
+    except Exception as e:
+        print(f"[Z-API] Falha de conexão ao enviar {descricao}: {e}")
+        return False
+
+    resumo = resp.text[:300]
+    if resp.status_code >= 400:
+        print(f"[Z-API] Erro ao enviar {descricao} ({resp.status_code}): {resumo}")
+        return False
+    try:
+        corpo = resp.json()
+    except ValueError:
+        corpo = {}
+    if isinstance(corpo, dict) and corpo.get("error"):
+        print(f"[Z-API] Erro ao enviar {descricao}: {resumo}")
+        return False
+
+    print(f"[Z-API] {descricao} enviado ({resp.status_code}): {resumo}")
+    return True
+
+
+def enviar_whatsapp(numero, mensagem=None, url_pdf=None) -> bool:
+    ok = True
     if mensagem:
-        requests.post(
-            f"https://api.z-api.io/instances/{ZAPI_INSTANCE}/token/{ZAPI_TOKEN}/send-text",
-            json={"phone": numero, "message": mensagem},
-            headers=headers
-        )
-
-    # --- Envio de PDF via URL ---
+        ok = _post("send-text", {"phone": numero, "message": mensagem}, "texto") and ok
     if url_pdf:
-        payload = {
-            "phone": numero,
-            "document": url_pdf,
-            "fileName": "Plano_de_Aula.pdf"
-        }
-        url_endpoint = f"https://api.z-api.io/instances/{ZAPI_INSTANCE}/token/{ZAPI_TOKEN}/send-document"
-        
-        resp = requests.post(url_endpoint, json=payload, headers=headers)
-        print(f"Z-API PDF via URL ({resp.status_code}): {resp.text}")
+        ok = send_pdf_via_url(url_pdf, numero, caption="") and ok
+    return ok
 
-def send_pdf_via_url(file_url, phone, caption):
-    """Envia PDF via URL"""
-    # Endpoint correto para PDF via URL
-    url_endpoint = f"https://api.z-api.io/instances/{ZAPI_INSTANCE}/token/{ZAPI_TOKEN}/send-document/pdf"
-    
-    headers = {"Content-Type": "application/json"}
-    if ZAPI_CLIENT_TOKEN:
-        headers["client-token"] = ZAPI_CLIENT_TOKEN
 
+def send_pdf_via_url(file_url, phone, caption) -> bool:
+    """Envia PDF informando uma URL pública (a Z-API precisa conseguir baixá-la)."""
     payload = {
         "phone": phone,
         "document": file_url,
         "fileName": "Plano_de_Aula.pdf",
-        "caption": caption
+        "caption": caption,
     }
+    return _post("send-document/pdf", payload, "PDF (URL)")
 
+
+def send_pdf_base64(caminho_pdf, phone, caption) -> bool:
+    """
+    Envia o PDF com o conteúdo embutido em base64.
+
+    Não depende de a Z-API conseguir baixar o arquivo pelo ngrok
+    (URL antiga, página de aviso do ngrok, arquivo já removido etc.).
+    """
     try:
-        response = requests.post(url_endpoint, headers=headers, json=payload)
-        print(f"Z-API Resposta PDF ({response.status_code}): {response.text}")
-    except Exception as e:
-        print(f"Erro ao conectar com Z-API: {e}")
+        with open(caminho_pdf, "rb") as f:
+            conteudo = base64.b64encode(f.read()).decode("ascii")
+    except OSError as e:
+        print(f"[Z-API] Não foi possível ler o PDF {caminho_pdf}: {e}")
+        return False
+
+    payload = {
+        "phone": phone,
+        "document": f"data:application/pdf;base64,{conteudo}",
+        "fileName": "Plano_de_Aula.pdf",
+        "caption": caption,
+    }
+    return _post("send-document/pdf", payload, "PDF (base64)")
