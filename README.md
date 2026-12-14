@@ -1,13 +1,13 @@
 # Assistente Educacional Baseado em RAG e LLMs para Geração de Planos de Estudo Personalizados
 
 > Trabalho de Conclusão de Curso — Artigo Científico  
-> Sistema conversacional via WhatsApp para apoio pedagógico com Recuperação Aumentada por Geração (RAG)
+> Sistema conversacional via WhatsApp para apoio à Orientação Pedagógica no Ensino Médio, com Recuperação Aumentada por Geração (RAG)
 
 ---
 
 ## Resumo
 
-Este trabalho apresenta o desenvolvimento de um sistema de apoio pedagógico baseado em Modelos de Linguagem de Grande Escala (*Large Language Models* — LLMs) e na técnica de Recuperação Aumentada por Geração (*Retrieval-Augmented Generation* — RAG). O sistema é integrado ao WhatsApp por meio da API Z-API e permite que professores consultem o desempenho de alunos, identifiquem estudantes com dificuldades de aprendizagem e gerem automaticamente planos de estudo personalizados em formato PDF. A arquitetura combina recuperação de conteúdo curricular via RAG, processamento de linguagem natural com spaCy e geração de texto com modelos como LLaMA 3 (Groq), GPT-4o-mini (OpenAI) e Gemini (Google).
+Este trabalho apresenta o desenvolvimento de um sistema de apoio pedagógico baseado em Modelos de Linguagem de Grande Escala (*Large Language Models* — LLMs) e na técnica de Recuperação Aumentada por Geração (*Retrieval-Augmented Generation* — RAG). O sistema é integrado ao WhatsApp por meio da Z-API e permite que professores consultem o desempenho de alunos, identifiquem estudantes com dificuldades de aprendizagem (nota abaixo de 6,0) e gerem automaticamente planos de estudo personalizados em formato PDF. O conteúdo curricular do bimestre é recuperado da base da escola e enviado ao LLM junto com o pedido; o professor escolhe o modelo entre **OpenAI (GPT)** e **Groq (GPT-OSS 120B)**, e o plano gerado recebe sugestões de vídeo-aulas buscadas na **YouTube Data API v3**.
 
 ---
 
@@ -27,7 +27,8 @@ Este trabalho apresenta o desenvolvimento de um sistema de apoio pedagógico bas
 12. [API de Endpoints](#12-api-de-endpoints)
 13. [Testes](#13-testes)
 14. [Fontes de Dados](#14-fontes-de-dados)
-15. [Limitações e Trabalhos Futuros](#15-limitações-e-trabalhos-futuros)
+15. [Avaliação com Docentes](#15-avaliação-com-docentes)
+16. [Limitações e Trabalhos Futuros](#16-limitações-e-trabalhos-futuros)
 
 ---
 
@@ -38,10 +39,10 @@ A personalização do processo de ensino-aprendizagem é um desafio amplamente d
 Este projeto investiga a aplicação de LLMs integrados à técnica de RAG para a geração automática de planos de estudo personalizados, considerando:
 
 - O histórico de desempenho do aluno (notas por bimestre);
-- O conteúdo curricular previsto para a disciplina e período;
+- O conteúdo curricular previsto para a disciplina e o bimestre;
 - A capacidade de geração de texto dos modelos de linguagem.
 
-A hipótese central é que a combinação de recuperação de conteúdo contextual (RAG) com a capacidade generativa dos LLMs produz planos de estudo mais aderentes ao currículo do que prompts sem contexto.
+A hipótese central é que fornecer ao LLM o conteúdo curricular real da escola produz planos de estudo mais aderentes ao currículo do que prompts sem contexto.
 
 ---
 
@@ -49,67 +50,66 @@ A hipótese central é que a combinação de recuperação de conteúdo contextu
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                     PROFESSOR (WhatsApp)                     │
+│                     PROFESSOR (WhatsApp)                    │
 └───────────────────────────┬─────────────────────────────────┘
                             │ HTTP Webhook (Z-API)
                             ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                     Flask Application                        │
+│                     Flask Application (run.py)              │
 │  ┌─────────────┐   ┌──────────────┐   ┌──────────────────┐  │
 │  │  /webhook   │   │  /api/chat   │   │       /          │  │
 │  │ (WhatsApp)  │   │  (Web Test)  │   │  (Web Interface) │  │
 │  └──────┬──────┘   └──────┬───────┘   └──────────────────┘  │
-└─────────┼────────────────┼────────────────────────────────-─┘
-          │                │
-          ▼                ▼
+└─────────┼─────────────────┼─────────────────────────────────┘
+          │                 │
+          ▼                 ▼
 ┌─────────────────────────────────────────────────────────────┐
-│              Agente Conversacional (agent.py)                │
+│              Agente Conversacional (agent.py)               │
 │                                                             │
-│  ┌─────────────────────────────────────────────────────┐   │
-│  │  Máquina de Estados por Sessão (isolada por phone)  │   │
-│  │                                                     │   │
-│  │  None → escolher_modelo → inicial                   │   │
-│  │       → confirmando_disciplina                      │   │
-│  │       → confirmando_turma                           │   │
-│  │       → confirmando_opcao                           │   │
-│  │       → pedir_nome / listando_dificuldades          │   │
-│  │       → confirmando_bimestre_plano                  │   │
-│  │       → apos_plano                                  │   │
-│  └─────────────────────────────────────────────────────┘   │
+│  ┌─────────────────────────────────────────────────────┐    │
+│  │  Máquina de Estados por Sessão (isolada por phone)  │    │
+│  │                                                     │    │
+│  │  None → escolher_modelo → inicial                   │    │
+│  │       → confirmando_disciplina                      │    │
+│  │       → confirmando_turma                           │    │
+│  │       → confirmando_opcao                           │    │
+│  │       → pedir_nome / listando_dificuldades          │    │
+│  │       → confirmando_bimestre_plano                  │    │
+│  │       → apos_plano                                  │    │
+│  └─────────────────────────────────────────────────────┘    │
 │                         │                                   │
 │            ┌────────────┴────────────┐                      │
 │            ▼                         ▼                      │
 │  ┌──────────────────┐    ┌───────────────────────────┐      │
-│  │  Notas_alunos    │    │      RAG Retriever         │      │
-│  │  .csv (pandas)   │    │  (aulas_todas_materias     │      │
-│  │                  │    │   .csv + TF-like scoring)  │      │
+│  │  Notas_alunos    │    │      RAG Retriever        │      │
+│  │  .csv (pandas)   │    │  aulas_todas_materias.csv │      │
+│  │  nome+turma+disc │    │  filtro bimestre+matéria  │      │
 │  └──────────────────┘    └────────────┬──────────────┘      │
-│                                       │                     │
 └───────────────────────────────────────┼─────────────────────┘
                                         │ prompt + contexto
                                         ▼
-                          ┌─────────────────────────┐
-                          │    LLM Provider          │
-                          │  ┌───────┐ ┌────────┐   │
-                          │  │ Groq  │ │Gemini  │   │
-                          │  │LLaMA  │ │        │   │
-                          │  └───────┘ └────────┘   │
-                          │  ┌───────┐              │
-                          │  │OpenAI │              │
-                          │  │GPT-4o │              │
-                          │  └───────┘              │
-                          └────────────┬────────────┘
+                          ┌──────────────────────────┐
+                          │   LLM (Factory)          │
+                          │  ┌────────┐ ┌─────────┐  │
+                          │  │ OpenAI │ │  Groq   │  │
+                          │  │  GPT   │ │ GPT-OSS │  │
+                          │  └────────┘ └─────────┘  │
+                          └────────────┬─────────────┘
                                        │ plano gerado
                                        ▼
-                          ┌─────────────────────────┐
-                          │   Geração de PDF (FPDF)  │
-                          └────────────┬────────────┘
-                                       │
+                          ┌──────────────────────────┐
+                          │ YouTube Data API v3      │
+                          │ (links de vídeo-aulas)   │
+                          └────────────┬─────────────┘
                                        ▼
-                          ┌─────────────────────────┐
+                          ┌──────────────────────────┐
+                          │  Geração de PDF (fpdf2)  │
+                          └────────────┬─────────────┘
+                                       ▼
+                          ┌──────────────────────────┐
                           │  Envio via Z-API         │
                           │  (WhatsApp)              │
-                          └─────────────────────────┘
+                          └──────────────────────────┘
 ```
 
 ---
@@ -119,16 +119,15 @@ A hipótese central é que a combinação de recuperação de conteúdo contextu
 | Categoria | Tecnologia | Versão | Finalidade |
 |---|---|---|---|
 | Framework Web | Flask | 3.1.2 | Servidor HTTP, Webhook, API REST |
-| LLM — Groq | LLaMA 3.3 70B | — | Geração de planos de estudo |
-| LLM — Google | Gemini 2.0 Flash | — | Geração de planos de estudo |
-| LLM — OpenAI | GPT-4o-mini | — | Geração de planos de estudo |
-| RAG / Dados | Pandas + NumPy | 2.3.3 / 2.2.6 | Recuperação e ranking de conteúdo curricular |
-| NLP | spaCy | 3.8.11 | Reconhecimento de entidades (nomes de alunos) |
-| Geração de PDF | FPDF | 1.7.2 | Produção do plano de aula em PDF |
-| Mensageria | Z-API (REST) | — | Integração WhatsApp |
-| Normalização | Unidecode | 1.4.0 | Remoção de acentos para comparação |
+| LLM — OpenAI | GPT (modelo definido em `OPENAI_MODEL`) | SDK `openai` 2.15.0 | Geração de planos de estudo |
+| LLM — Groq | GPT-OSS 120B (`openai/gpt-oss-120b`), reserva GPT-OSS 20B | SDK `groq` 1.0.0 | Geração de planos de estudo |
+| Vídeo-aulas | YouTube Data API v3 | — | Busca de vídeos para a seção 3 do plano |
+| Dados / RAG | Pandas + NumPy | 2.3.3 / 2.2.6 | Consulta às notas e recuperação do conteúdo curricular |
+| Geração de PDF | fpdf2 | 2.9.0 | Produção do plano de estudo em PDF |
+| Mensageria | Z-API (REST) | — | Integração com o WhatsApp |
+| Normalização | Unidecode | 1.4.0 | Remoção de acentos para comparação de textos |
 | Configuração | python-dotenv | 1.2.1 | Gerenciamento de variáveis de ambiente |
-| Testes | pytest | 9.1.1 | Suíte de testes unitários e de integração |
+| Testes | unittest (biblioteca padrão) | — | Testes unitários, de integração e de robustez |
 
 ---
 
@@ -141,52 +140,58 @@ projeto/
 │   ├── agent/
 │   │   ├── agent.py              # Agente conversacional (máquina de estados)
 │   │   ├── plano_base.py         # Interface com o módulo RAG
+│   │   ├── youtube_search.py     # Busca de vídeo-aulas (YouTube Data API v3)
 │   │   ├── rag/
-│   │   │   ├── __init__.py
-│   │   │   └── retriever.py      # Recuperação curricular via TF-like + NumPy
+│   │   │   └── retriever.py      # Recuperação do conteúdo curricular
 │   │   └── llm/
-│   │       ├── base.py           # Classe abstrata LLMBase
+│   │       ├── base.py           # Classe abstrata LLMBase + classificação de erros
 │   │       ├── factory.py        # Fábrica de provedores LLM
 │   │       └── models/
-│   │           ├── groq_agent.py
 │   │           ├── openai_agent.py
-│   │           ├── gemini_agent.py
+│   │           ├── groq_agent.py
+│   │           ├── gemini_agent.py   # legado: não é oferecido no menu
 │   │           └── system_prompt.py
 │   │
 │   ├── generate_pdf/
-│   │   └── generate_pdf.py       # Geração de PDF com FPDF
+│   │   └── generate_pdf.py       # Geração de PDF com fpdf2
 │   │
 │   ├── zap/
-│   │   └── zapi.py               # Integração com Z-API (WhatsApp)
+│   │   └── zapi.py               # Integração com a Z-API (WhatsApp)
 │   │
 │   └── routes/
 │       └── __init__.py
 │
+├── docs/
+│   └── avaliacao/                # Instrumento de avaliação aplicado aos docentes
+│
 ├── tests/
-│   ├── test_rag_retriever.py     # Testes unitários: RAG
-│   ├── test_agent_utils.py       # Testes unitários: funções do agente
-│   ├── test_agent_flow.py        # Testes unitários: fluxo conversacional
-│   ├── test_pdf_generator.py     # Testes unitários: geração de PDF
-│   ├── test_plano_base.py        # Testes unitários: plano_base
+│   ├── test_rag_retriever.py
+│   ├── test_agent_utils.py
+│   ├── test_agent_flow.py
+│   ├── test_pdf_generator.py
+│   ├── test_plano_base.py
+│   ├── test_youtube_search.py
+│   ├── test_robustez.py
 │   └── integration/
-│       ├── test_agent_rag_pipeline.py   # Integração: Agente ↔ RAG
-│       ├── test_api_flask.py            # Integração: Flask ↔ Agente
-│       └── test_full_pipeline.py        # Integração: pipeline completo
+│       ├── test_agent_rag_pipeline.py
+│       ├── test_api_flask.py
+│       └── test_full_pipeline.py
 │
 ├── templates/
 │   └── chat.html                 # Interface web de teste
 │
-├── static/
-│   └── pdfs/                     # PDFs gerados (removidos após envio)
+├── static/pdfs/                  # PDFs gerados (não versionado; apagados após 15 min)
 │
 ├── bases/
 │   ├── conteudo/
-│   │   ├── matematica/           # 22 planos de aula em PDF (Matemática)
-│   │   └── portugues/            # 21 planos de aula em PDF (Português)
-│   └── notas/                    # Mapas de notas por disciplina (13 matérias)
+│   │   ├── matematica/           # Planejamentos de Matemática (PDF)
+│   │   └── portugues/            # Planejamentos de Português (PDF)
+│   └── notas/                    # Mapas de notas (NÃO versionado — dados de alunos)
 │
-├── aulas_todas_materias.csv      # Base curricular indexada pelo RAG (295 registros)
-├── Notas_alunos.csv              # Notas dos alunos por bimestre (336 registros)
+├── pre-processamento.ipynb       # Extração do conteúdo curricular dos PDFs → CSV
+├── pre-processamento_notas.ipynb # Extração dos mapas de notas → Notas_alunos.csv
+├── aulas_todas_materias.csv      # Base curricular usada pelo RAG (295 registros)
+├── Notas_alunos.csv              # Notas dos alunos (NÃO versionado — dados de alunos)
 ├── run.py                        # Ponto de entrada da aplicação Flask
 ├── .env                          # Variáveis de ambiente (não versionado)
 └── requirements.txt
@@ -199,15 +204,17 @@ projeto/
 ### Pré-requisitos
 
 - Python 3.10+
-- Conta ativa em ao menos um dos provedores: Groq, OpenAI ou Google AI Studio
-- Conta Z-API para integração WhatsApp (opcional para testes via interface web)
+- Chave de API de ao menos um dos provedores: OpenAI ou Groq
+- Chave da YouTube Data API v3 (opcional: sem ela o plano é gerado sem links de vídeo)
+- Conta Z-API para integração com o WhatsApp (opcional para testes via interface web)
 - ngrok ou similar para expor o servidor localmente (necessário para o webhook do WhatsApp)
+- Um arquivo `Notas_alunos.csv` no formato descrito na [seção 14](#14-fontes-de-dados) (os dados reais não são distribuídos)
 
 ### Instalação
 
 ```bash
 # 1. Clone o repositório
-git clone <url-do-repositorio>
+git clone https://github.com/anderTron1/projeto.git
 cd projeto
 
 # 2. Crie e ative o ambiente virtual
@@ -217,9 +224,6 @@ venv\Scripts\activate        # Windows
 
 # 3. Instale as dependências
 pip install -r requirements.txt
-
-# 4. Baixe o modelo de NLP para português
-python -m spacy download pt_core_news_sm
 ```
 
 ---
@@ -230,30 +234,30 @@ Crie um arquivo `.env` na raiz do projeto com as seguintes variáveis:
 
 ```env
 # ── Provedores de LLM ──────────────────────────────────────────
-LLM_PROVIDER=groq                          # Provider padrão: groq | gemini | openai
-
-GROQ_API_KEY=sua_chave_groq
-GROQ_MODEL=llama-3.3-70b-versatile
-
-GEMINI_API_KEY=sua_chave_gemini
-GEMINI_MODEL=gemini-2.0-flash
+LLM_PROVIDER=groq                 # Provider padrão: groq | openai
 
 OPENAI_API_KEY=sua_chave_openai
-OPENAI_MODEL=gpt-4o-mini
+OPENAI_MODEL=nome_do_modelo_gpt   # padrão no código: gpt-4o-mini
+
+GROQ_API_KEY=sua_chave_groq
+GROQ_MODEL=openai/gpt-oss-120b    # se indisponível, cai para openai/gpt-oss-20b
+
+# ── Vídeo-aulas ────────────────────────────────────────────────
+YOUTUBE_API_KEY=sua_chave_youtube
 
 # ── Dados ──────────────────────────────────────────────────────
 NOTAS_ALUNOS=Notas_alunos.csv
 PLANOS_CSV=aulas_todas_materias.csv
 
 # ── Servidor / WhatsApp ────────────────────────────────────────
-BASE_URL=https://seu-subdominio.ngrok-free.app   # URL pública para servir PDFs
+BASE_URL=https://seu-subdominio.ngrok-free.app   # URL pública para servir os PDFs
 
 ZAPI_INSTANCE=sua_instancia
 ZAPI_TOKEN=seu_token
 ZAPI_CLIENT_TOKEN=seu_client_token
 ```
 
-> **Nota:** O arquivo `.env` não deve ser versionado. Adicione-o ao `.gitignore`.
+> **Nota:** o arquivo `.env` já está no `.gitignore` e não deve ser versionado.
 
 ---
 
@@ -265,32 +269,32 @@ ZAPI_CLIENT_TOKEN=seu_client_token
 python run.py
 ```
 
-O servidor inicia na porta **5050**. Acesse:
+O servidor inicia na porta **8080**. Acesse:
 
-- **Interface web de teste:** `http://localhost:5050`
-- **Webhook WhatsApp:** `http://localhost:5050/webhook` (configurar na Z-API)
+- **Interface web de teste:** `http://localhost:8080`
+- **Webhook WhatsApp:** `http://localhost:8080/webhook` (configurar na Z-API)
 
 ### Expondo localmente com ngrok (para WhatsApp)
 
 ```bash
-ngrok http 5050
+ngrok http 8080
 ```
 
 Copie a URL gerada (ex.: `https://4921-xxx.ngrok-free.app`) e:
-1. Configure-a como `BASE_URL` no `.env`
-2. Registre `<BASE_URL>/webhook` como webhook na Z-API
+1. Configure-a como `BASE_URL` no `.env`;
+2. Registre `<BASE_URL>/webhook` como webhook na Z-API.
 
 ---
 
 ## 8. Fluxo Conversacional no WhatsApp
 
-O agente é implementado como uma **máquina de estados por sessão**, isolada por número de telefone. Cada professor possui sua própria sessão independente.
+O agente é implementado como uma **máquina de estados determinística por sessão**, isolada por número de telefone. Cada professor tem sua própria sessão, e mensagens do mesmo número são processadas uma de cada vez (um *lock* por usuário).
 
 ```
 ┌──────────────────────────────────────────────────────┐
 │  INÍCIO                                              │
 │  "Qual modelo de IA deseja usar?"                    │
-│  1 - Gemini  2 - Groq (LLaMA)  3 - OpenAI (GPT)     │
+│  1 - OpenAI (GPT)   2 - Groq (GPT-OSS)               │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
@@ -306,7 +310,7 @@ O agente é implementado como uma **máquina de estados por sessão**, isolada p
                      │
                      ▼
 ┌──────────────────────────────────────────────────────┐
-│  "Qual turma?"   1 - 1A  2 - 1B  ...                 │
+│  "Qual turma?"   1 - 1A  ...                         │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
@@ -318,33 +322,43 @@ O agente é implementado como uma **máquina de estados por sessão**, isolada p
             │ 1                        │ 2
             ▼                          ▼
 ┌───────────────────┐    ┌─────────────────────────────┐
-│ "Nome do aluno?"  │    │ Lista de alunos com nota < 6 │
-│                   │    │ Ex: João — 1º Bim: 4.5       │
-│ Busca por nome    │    │     Maria — 2º Bim: 3.8      │
-│ parcial (spaCy +  │    └──────────────┬──────────────┘
-│ normalização)     │                   │ seleciona aluno
+│ "Nome do aluno?"  │    │ Lista de alunos com nota < 6│
+│ Busca por partes  │    │ Ex: João — 1º Bim: 4.5      │
+│ do nome, sem      │    │     Maria — 2º Bim: 3.8     │
+│ acentos, na turma │    └──────────────┬──────────────┘
+│ e disciplina      │                   │ seleciona aluno
 └─────────┬─────────┘                   │
           │ aluno encontrado            │
-          ▼                            ▼
+          ▼                             ▼
 ┌──────────────────────────────────────────────────────┐
 │  Bimestres com nota < 6.0                            │
-│  (auto-selecionado se apenas 1 bimestre)             │
-│  1 - 2º Bimestre (nota: 3.8)                         │
-│  2 - 4º Bimestre (nota: 4.2)                         │
+│  (auto-selecionado se houver apenas 1 bimestre)      │
 └────────────────────┬─────────────────────────────────┘
                      │ seleciona bimestre
                      ▼
 ┌──────────────────────────────────────────────────────┐
-│  RAG recupera conteúdo curricular do bimestre        │
-│  LLM gera plano personalizado                        │
+│  RAG recupera o conteúdo curricular do bimestre      │
+│  LLM gera o plano (4 seções)                         │
+│  Seção 3 recebe links reais do YouTube               │
 │  PDF gerado e enviado via WhatsApp                   │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
 ┌──────────────────────────────────────────────────────┐
-│  "Deseja fazer outra consulta?"  1 - Sim  2 - Não    │
+│  "Deseja fazer outra consulta?"                      │
 └──────────────────────────────────────────────────────┘
 ```
+
+### Comandos aceitos em qualquer etapa
+
+| Comando | Efeito |
+|---|---|
+| `menu`, `inicio`, `voltar`, `reiniciar`, `recomecar` | Volta ao início, mantendo o modelo escolhido |
+| `sair`, `cancelar`, `encerrar`, `tchau` | Encerra a sessão |
+| `modelo`, `trocar modelo`, `trocar ia`, `mudar modelo` | Troca o provedor de LLM |
+| `pdf` | Reenvia o último PDF gerado (disponível por 15 minutos) |
+
+Mensagens que não são texto (áudio, imagem, figurinha) recebem um aviso de que o bot só entende texto.
 
 ---
 
@@ -357,34 +371,22 @@ A técnica de *Retrieval-Augmented Generation* (RAG) combina dois componentes:
 1. **Recuperação (*Retrieval*):** busca de trechos relevantes em uma base de conhecimento externa;
 2. **Geração (*Generation*):** uso do LLM para produzir texto com base nos trechos recuperados.
 
-Neste projeto, a base de conhecimento é o arquivo `aulas_todas_materias.csv`, que contém o conteúdo curricular de todas as aulas de Matemática e Português organizadas por bimestre.
+Neste projeto, a base de conhecimento é o arquivo `aulas_todas_materias.csv`, que contém o conteúdo curricular das aulas de Matemática e Português organizadas por bimestre, extraído dos planejamentos em PDF (`pre-processamento.ipynb`).
 
 ### Implementação (`app/agent/rag/retriever.py`)
 
-O módulo RAG foi implementado **sem dependências externas de embedding** (sem FAISS, sem sentence-transformers), utilizando:
+A recuperação é **determinística e baseada em filtros**, sem embeddings nem índice vetorial:
 
-1. **Pré-processamento:** normalização de texto (remoção de acentos via Unidecode, conversão para minúsculas) e tokenização em conjuntos de palavras (*bag-of-words*);
+1. **Carregamento:** o CSV é carregado uma única vez em memória (*cache*), com o texto normalizado (sem acentos, minúsculas) e tokenizado;
+2. **Filtragem:** são selecionados os registros do **bimestre** e da **matéria** do aluno;
+3. **Agregação:** até **15 registros** (`top_k = 15`) são concatenados;
+4. **Limite de tamanho:** o conteúdo é cortado em 6.000 caracteres antes de entrar no prompt, para respeitar o limite de tokens por minuto do plano gratuito da Groq.
 
-2. **Indexação:** o CSV é carregado uma única vez em memória (*cache*) com colunas pré-calculadas de tokens (`set[str]`);
+O módulo também tem uma função de pontuação por sobreposição de palavras (`_score`), mas a consulta usada hoje é apenas o nome do aluno, então na prática o resultado é definido pelo filtro de bimestre e matéria.
 
-3. **Recuperação:** para uma dada consulta (bimestre + matéria + contexto do aluno), os registros são filtrados por bimestre e matéria e então ranqueados por **pontuação de sobreposição de palavras-chave**:
+**Privacidade:** o nome do aluno **não é enviado** ao provedor de LLM; o prompt leva apenas disciplina, bimestre, nota e conteúdo curricular. O nome aparece somente no PDF, gerado localmente.
 
-$$score(d, q) = \frac{|tokens(d) \cap tokens(q)|}{|tokens(q)|}$$
-
-onde $d$ é um registro (aula) e $q$ é a *query* composta pelo contexto do aluno;
-
-4. **Agregação:** os *top-k* registros mais relevantes são concatenados e inseridos no prompt enviado ao LLM.
-
-### Comparação com RAG tradicional
-
-| Aspecto | RAG Tradicional | Implementação neste projeto |
-|---|---|---|
-| Embedding | Modelos densos (BERT, etc.) | TF-like (sobreposição de tokens) |
-| Índice vetorial | FAISS, Chroma, Pinecone | NumPy (operações em conjuntos) |
-| Dependências | sentence-transformers, faiss-cpu | Apenas pandas + numpy |
-| Adequação | Corpus grande e heterogêneo | Corpus pequeno e estruturado |
-
-A escolha por uma abordagem léxica simplificada foi motivada pelo tamanho reduzido do corpus (295 registros) e pela alta estruturação do conteúdo curricular, que torna a correspondência por palavras-chave suficientemente precisa para o domínio educacional.
+A escolha por uma recuperação simples foi motivada pelo tamanho reduzido do corpus (295 registros) e pela sua alta estruturação (cada registro já está associado a um bimestre e a uma matéria).
 
 ---
 
@@ -392,53 +394,62 @@ A escolha por uma abordagem léxica simplificada foi motivada pelo tamanho reduz
 
 ### `app/agent/agent.py` — Agente Conversacional
 
-Implementa a máquina de estados do fluxo conversacional. Funções principais:
-
 | Função | Descrição |
 |---|---|
 | `chat_agent_response(msg, phone)` | Ponto de entrada; roteia a mensagem para o estado atual da sessão |
 | `_session(phone)` | Retorna ou cria a sessão isolada para o número de telefone |
 | `_reset(phone, manter_llm)` | Limpa a sessão; preserva o LLM se solicitado |
-| `_buscar_aluno(nome, disc, turma)` | Busca alunos por nome parcial com normalização |
-| `_bims_abaixo(row)` | Retorna bimestres com nota < 6.0 |
-| `_listar_com_dificuldade(disc, turma)` | Lista todos os alunos com pelo menos uma nota < 6.0 |
-| `_gerar_plano(session)` | Monta o prompt com contexto RAG e chama o LLM |
+| `_comando_global(txt, phone, session)` | Trata os comandos `menu`, `sair` e `modelo` |
+| `_buscar_aluno(nome, disc, turma)` | Busca alunos por partes do nome, com normalização |
+| `_bims_abaixo(row)` | Retorna os bimestres com nota < 6.0 |
+| `_listar_com_dificuldade(disc, turma)` | Lista os alunos com pelo menos uma nota < 6.0 |
+| `_gerar_plano(session)` | Monta o prompt com o conteúdo do RAG e chama o LLM |
+| `_inserir_links_youtube(plano, disc, bim)` | Substitui a seção 3 do plano por vídeos reais do YouTube |
 
-### `app/agent/rag/retriever.py` — Recuperador RAG
+### `app/agent/rag/retriever.py` — Recuperador
+
 | Função | Descrição |
 |---|---|
-| `recuperar_conteudo(bimestre, materia, query_extra, top_k)` | Retorna os *top-k* trechos curriculares mais relevantes |
-| `_carregar()` | Carrega e indexa o CSV em memória (singleton) |
-| `_score(tokens_doc, query_tokens)` | Calcula a pontuação de relevância por sobreposição |
+| `recuperar_conteudo(bimestre, materia, query_extra, top_k)` | Retorna o conteúdo curricular do bimestre e matéria |
+| `_carregar()` | Carrega e indexa o CSV em memória (cache) |
+| `_score(tokens_doc, query_tokens)` | Pontuação por sobreposição de palavras |
 
 ### `app/agent/llm/` — Provedores LLM
 
 Implementa o padrão *Factory* + *Strategy*:
 
-- `LLMBase` (classe abstrata): define a interface `gerar_texto()` e `gerar_texto_com_historico()`
-- `GroqAgent`, `GeminiAgent`, `OpenAIAgent`: implementações concretas
-- `get_llm_agent(provider)`: fábrica que instancia o provedor correto
+- `LLMBase` (classe abstrata): define `gerar_texto()` e `gerar_texto_com_historico()` e classifica os erros das APIs (limite de uso, chave inválida, modelo indisponível, rede);
+- `OpenAIAgent` e `GroqAgent`: implementações concretas oferecidas no menu;
+- `GroqAgent` tenta `openai/gpt-oss-120b` e, se o modelo estiver indisponível, usa `openai/gpt-oss-20b`;
+- `get_llm_agent(provider)`: fábrica que instancia o provedor correto.
+
+Quando a API falha, o professor recebe uma mensagem explicando o problema e a opção de tentar de novo ou trocar de modelo.
+
+### `app/agent/youtube_search.py` — Vídeo-aulas
+
+Busca vídeos na YouTube Data API v3 a partir dos tópicos que o LLM sugeriu na seção 3 do plano. Sem `YOUTUBE_API_KEY`, o plano é gerado normalmente, sem links.
 
 ### `app/generate_pdf/generate_pdf.py` — Geração de PDF
 
-Converte o plano gerado pelo LLM em PDF utilizando FPDF, com suporte a:
-- Formatação Markdown básica (`**negrito**`, `*itálico*`)
-- Cabeçalho com título e data
-- Rodapé com numeração de páginas
-- Limpeza automática após envio (10 segundos)
+Converte o plano gerado pelo LLM em PDF utilizando fpdf2, com suporte a:
+- Formatação Markdown básica (`**negrito**`, `*itálico*`);
+- Cabeçalho com título e data;
+- Rodapé com numeração de páginas.
+
+O PDF fica em `static/pdfs/` por 15 minutos (para o comando `pdf`) e depois é apagado.
 
 ---
 
 ## 11. Interface Web de Teste
 
-Uma interface de chat é disponibilizada em `http://localhost:5050` para testar o agente sem necessidade do WhatsApp.
+Uma interface de chat é disponibilizada em `http://localhost:8080` para testar o agente sem necessidade do WhatsApp.
 
 **Características:**
-- Layout inspirado no WhatsApp
-- Sessão isolada por aba do navegador (UUID aleatório)
-- Botão para baixar o PDF gerado diretamente no chat
-- Botão "Nova sessão" para reiniciar a conversa
-- Coexistência com o webhook do WhatsApp (sessões completamente independentes)
+- Layout inspirado no WhatsApp;
+- Sessão isolada por aba do navegador (UUID aleatório);
+- Botão para baixar o PDF gerado diretamente no chat;
+- Botão "Nova sessão" para reiniciar a conversa;
+- Coexistência com o webhook do WhatsApp (sessões independentes).
 
 ---
 
@@ -485,57 +496,40 @@ Uma interface de chat é disponibilizada em `http://localhost:5050` para testar 
 }
 ```
 
+Mensagens de grupo, mensagens enviadas pelo próprio bot (`fromMe`) e eventos que não são `ReceivedCallback` são ignorados. O processamento é feito em segundo plano e o webhook responde imediatamente.
+
 ---
 
 ## 13. Testes
 
-O projeto conta com **137 testes** distribuídos em duas categorias.
-
-### Testes Unitários (`tests/`)
-
-Testam cada componente de forma isolada, com dependências externas mockadas.
+O projeto conta com **182 testes**, executados com o `unittest` da biblioteca padrão. O LLM, a Z-API e o YouTube são mockados, então os testes **não consomem cota das APIs**.
 
 ```bash
-python -m pytest tests/ -v
+python -m unittest discover -s tests -t .
 ```
 
-| Arquivo | Testes | Componente |
-|---|---|---|
-| `test_rag_retriever.py` | 22 | Normalização, tokenização, scoring, recuperação |
-| `test_agent_utils.py` | 35 | Sessões, menus, busca, notas, formatação |
-| `test_agent_flow.py` | 15 | Fluxo conversacional completo (LLM e PDF mockados) |
-| `test_pdf_generator.py` | 14 | Normalização de texto e geração de PDF |
-| `test_plano_base.py` | 8 | Interface com o módulo RAG |
+| Arquivo | Componente |
+|---|---|
+| `test_rag_retriever.py` | Normalização, tokenização, pontuação e recuperação |
+| `test_agent_utils.py` | Sessões, menus, busca de alunos, notas e formatação |
+| `test_agent_flow.py` | Fluxo conversacional completo (LLM e PDF mockados) |
+| `test_pdf_generator.py` | Normalização de texto e geração de PDF |
+| `test_plano_base.py` | Interface com o módulo RAG |
+| `test_youtube_search.py` | Busca de vídeos e inserção dos links no plano |
+| `test_robustez.py` | Comandos globais, falhas das APIs (fallback, limite de uso, chave inválida), webhook e envio do PDF |
+| `integration/test_agent_rag_pipeline.py` | Agente ↔ RAG: o prompt contém conteúdo curricular real |
+| `integration/test_api_flask.py` | Flask ↔ Agente: rotas HTTP e webhook |
+| `integration/test_full_pipeline.py` | Pipeline completo: navegação → RAG → PDF em disco |
 
-### Testes de Integração (`tests/integration/`)
-
-Testam múltiplos componentes reais em conjunto. Apenas o LLM é mockado para evitar custo de API.
-
-```bash
-python -m pytest tests/integration/ -v
-```
-
-| Arquivo | Testes | Integração |
-|---|---|---|
-| `test_agent_rag_pipeline.py` | 9 | Agente ↔ RAG: verifica que o prompt contém conteúdo curricular real |
-| `test_api_flask.py` | 17 | Flask ↔ Agente: testa todas as rotas HTTP |
-| `test_full_pipeline.py` | 11 | Pipeline completo: navegação → RAG → PDF em disco |
-
-### Executar todos os testes
-
-```bash
-python -m pytest tests/ -v
-```
-
-**Resultado esperado:** `137 passed` em aproximadamente 3 segundos.
+> Os testes leem o `Notas_alunos.csv`, que não é distribuído; para executá-los é preciso ter um arquivo nesse formato na raiz do projeto.
 
 ---
 
 ## 14. Fontes de Dados
 
-### `Notas_alunos.csv`
+> **Privacidade:** as notas dos alunos são dados reais de uma escola e **não são distribuídas** neste repositório (`Notas_alunos.csv` e `bases/notas/` estão no `.gitignore`). Abaixo está apenas o formato esperado.
 
-Contém o histórico de desempenho dos alunos.
+### `Notas_alunos.csv` (não versionado)
 
 | Campo | Tipo | Descrição |
 |---|---|---|
@@ -548,9 +542,10 @@ Contém o histórico de desempenho dos alunos.
 | `nota_2bim` | float | Nota do 2º bimestre |
 | `nota_3bim` | float | Nota do 3º bimestre |
 | `nota_4bim` | float | Nota do 4º bimestre |
-| `status` | string | Situação (Aprovado, Transferido, etc.) |
+| `para_fechar` | float | Nota necessária para fechar o ano |
+| `status` | string | Situação (Aprovado, Transferido etc.) |
 
-**Dimensões:** 336 registros × 11 colunas · Encoding: UTF-8
+**Encoding:** UTF-8. A base usada no trabalho tem 336 registros (1 turma, 12 disciplinas).
 
 ### `aulas_todas_materias.csv`
 
@@ -562,31 +557,37 @@ Base de conhecimento curricular utilizada pelo módulo RAG.
 | `bimestre` | int | Bimestre (1 a 4) |
 | `materia` | string | Disciplina (`matematica`, `portugues`) |
 | `data` | string | Data da aula |
-| `texto` | string | Conteúdo curricular completo da aula |
+| `texto` | string | Conteúdo curricular da aula |
 
 **Dimensões:** 295 registros × 5 colunas · Encoding: latin-1
 
 ---
 
-## 15. Limitações e Trabalhos Futuros
+## 15. Avaliação com Docentes
+
+O sistema foi avaliado por docentes com o *System Usability Scale* (SUS), o *Technology Acceptance Model* (TAM), a *Single Ease Question* (SEQ) e uma rubrica de qualidade dos planos gerados por cada modelo, aplicada às cegas. O instrumento aplicado está em [`docs/avaliacao/`](docs/avaliacao/).
+
+---
+
+## 16. Limitações e Trabalhos Futuros
 
 ### Limitações atuais
 
-- **Cobertura curricular:** o módulo RAG cobre apenas Matemática e Português; as demais disciplinas geram planos sem contexto curricular estruturado;
-- **Escalabilidade do RAG:** a abordagem léxica (TF-like) é adequada para o corpus atual, mas tende a degradar com corpora maiores e mais heterogêneos — recomenda-se a adoção de embeddings densos (*sentence-transformers*, *text-embedding-3-small*) em trabalhos futuros;
-- **Persistência de sessão:** o estado conversacional é armazenado em memória; uma reinicialização do servidor encerra todas as sessões ativas;
-- **Concorrência:** a proteção contra condições de corrida em sessões simultâneas depende do GIL do CPython; para ambientes de produção, recomenda-se o uso de armazenamento externo (Redis).
+- **Cobertura curricular:** o RAG cobre apenas Matemática e Português; nas demais disciplinas o plano é gerado sem conteúdo curricular;
+- **Recuperação simples:** a seleção por bimestre e matéria funciona para o corpus atual, mas não ranqueia os trechos por relevância para a dificuldade do aluno;
+- **Persistência de sessão:** o estado conversacional fica em memória; reiniciar o servidor encerra todas as sessões ativas;
+- **Concorrência:** as sessões usam um *lock* por usuário em memória; em produção, recomenda-se armazenamento externo (por exemplo, Redis).
 
 ### Trabalhos futuros
 
-1. **RAG com embeddings densos:** substituição do scoring léxico por modelos de embedding semântico para maior generalização;
-2. **Expansão curricular:** inclusão de conteúdo para todas as disciplinas presentes no `Notas_alunos.csv`;
-3. **Persistência em banco de dados:** armazenamento de sessões e histórico de planos gerados em SQLite ou PostgreSQL;
-4. **Dashboard web:** painel para visualização de turmas, desempenho agregado e histórico de planos gerados por professor;
-5. **Avaliação automática:** métricas quantitativas (BLEU, ROUGE, BERTScore) para avaliação da qualidade dos planos gerados em função do contexto RAG fornecido.
+1. **Recuperação semântica:** uso de embeddings para ranquear o conteúdo de acordo com a dificuldade do aluno;
+2. **Expansão curricular:** inclusão de conteúdo para todas as disciplinas presentes nas notas;
+3. **Persistência em banco de dados:** armazenamento de sessões e do histórico de planos gerados;
+4. **Exercícios:** geração de listas de exercícios junto com o plano (sugestão dos docentes na avaliação);
+5. **Dashboard web:** painel com o desempenho agregado da turma e o histórico de planos por professor.
 
 ---
 
 ## Licença
 
-Este projeto foi desenvolvido para fins acadêmicos no contexto de Trabalho de Conclusão de Curso. Todos os dados utilizados são fictícios ou anonimizados.
+Este projeto foi desenvolvido para fins acadêmicos no contexto de Trabalho de Conclusão de Curso. Os dados de alunos utilizados no desenvolvimento são reais e, por isso, não estão incluídos no repositório.
