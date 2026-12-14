@@ -11,3 +11,7 @@ __pycache__/
 static/
 server_err.txt
 server_out.txt
+# dados dos alunos (nao publicar)
+Notas_alunos.csv
+bases/notas/
+bases/*.rar
